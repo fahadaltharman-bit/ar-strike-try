@@ -6,12 +6,14 @@ function clicks(len,...at){ const r=rng(7),s=new Float32Array(R*len|0);
   for(const a of at)for(let i=a*R|0,n=0;i<s.length&&n<R/8;i++,n++){const t=n/R;s[i]+=(r()*Math.exp(-t*220)+.35*Math.sin(t*14765)*Math.exp(-t*90)+.25*Math.sin(t*23310)*Math.exp(-t*120))*.5;} return s; }
 function tones(len,...f){ const e=R*len|0,s=new Float32Array(e*f.length+R/5);
   f.forEach((h,k)=>{for(let n=0;n<e+R/5;n++){const t=n/R,w=2*Math.PI*h*t;s[k*e+n]+=(Math.sin(w)+.3*Math.sin(2*w))*Math.min(1,t*200)*Math.exp(-t*9)*.3;}}); return s; }
+/** A dull blow with a short breath of noise. */
+function thud(){ const r=rng(11),s=new Float32Array(R*.28|0); let l=0; for(let i=0;i<s.length;i++){const t=i/R; l+=(r()-l)*.12; s[i]=(Math.sin(2*Math.PI*(95-90*t)*t)*Math.exp(-t*16)+l*1.6*Math.exp(-t*22))*.8;} return s; }
 /** Must be called from a tap: phones refuse sound otherwise. */
 export function unlock(){
   // iPhone: without this the silent switch mutes the game.
   try { if(navigator.audioSession) navigator.audioSession.type="playback"; } catch { /* older phones */ }
   if(!ctx){ ctx=new (window.AudioContext||window.webkitAudioContext)();
-    const all={empty:clicks(.15,.01),hit:tones(.05,1500),kill:tones(.07,1200,1800),
+    const all={empty:clicks(.15,.01),hurt:thud(),hit:tones(.05,1500),kill:tones(.07,1200,1800),
       near:tones(.09,520,520),dead:tones(.16,330,247,165),beep:tones(.12,660),go:tones(.1,660,990),taken:tones(.1,587,784),capture:tones(.11,523,659,784,1047),level:tones(.1,659,880,1175),mark:tones(.06,880)};
     for(const k in all){const b=ctx.createBuffer(1,all[k].length,R);b.getChannelData(0).set(all[k]);bank[k]=b;}
     for(const f of FILES) fetch("sounds/"+f+".wav").then(r=>r.ok?r.arrayBuffer():Promise.reject(r.status)).then(d=>ctx.decodeAudioData(d)).then(b=>bank[f]=b).catch(e=>console.error("sound",f,e));

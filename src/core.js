@@ -4,21 +4,35 @@ export const WEAPONS = [
   {name:"SCRAPPER", level:2, damage:15, mag:18, rate:11, reload:1.9, hip:2.6, aim:1.2, recoil:.6, auto:true, weight:.15},
   {name:"LONGSHOT", level:4, damage:90, mag:5, rate:.9, reload:2.8, hip:3.5, aim:.05, recoil:2, auto:false, weight:1},
 ];
+// size: [width, height, depth] in metres. made: built from real surfaces or several pieces at the size asked for.
 export const KINDS = [
-  {name:"barrier", size:[1.567,1.112,.442], cover:true},
-  {name:"powerbox", size:[.92,1.12,.432], cover:true},
-  {name:"crate", size:[1.242,.465,.52], cover:true},
-  {name:"barrel", size:[.563,.88,.563]},
-  {name:"cabinet", size:[.52,1.12,.432], cover:true},
+  {name:"barrier", size:[1.567,1.112,.442], cover:true, hit:"stone"},
+  {name:"powerbox", size:[.92,1.12,.432], cover:true, hit:"metal"},
+  {name:"crate", size:[1.242,.465,.52], cover:true, hit:"wood"},
+  {name:"barrel", size:[.563,.88,.563], hit:"metal"},
+  {name:"cabinet", size:[.52,1.12,.432], cover:true, hit:"metal"},
+  {name:"brickwall", made:true, sizes:[[1.6,1.15,.24],[2,1.75,.24],[2.4,2.15,.26]], cover:true, hit:"stone"},
+  {name:"concretewall", made:true, sizes:[[1.5,1.1,.2],[1.8,1.8,.22],[2.2,2.2,.24]], cover:true, hit:"stone"},
+  {name:"sandbags", made:true, sizes:[[1.9,.84,.5],[1.9,1.26,.5],[1.9,1.68,.55]], cover:true, hit:"sand"},
+  {name:"tyres", made:true, sizes:[[1.26,.8,.64],[1.26,1.28,.64],[1.26,1.76,.64]], cover:true, hit:"soft"},
+  {name:"roadblock", size:[1.54,.8,.63], cover:true, hit:"stone"},
+  {name:"compressor", size:[1.68,1.18,.6], cover:true, hit:"metal"},
+  {name:"car", size:[1.8,1.42,4.4], cover:true, hit:"metal"},
 ];
-const COVER = [0,1,2,4];
+export const kind = name => KINDS.findIndex(k=>k.name===name);
+const COVER = KINDS.map((k,i)=>i).filter(i=>KINDS[i].cover), CAR=kind("car"), BIGS=["brickwall","concretewall","sandbags","roadblock"].map(kind), SLIM=["cabinet","powerbox","tyres","crate"].map(kind);
+const JOIN=["brickwall","concretewall","sandbags","crate","tyres","cabinet","powerbox"].map(kind);
 export const TARGET = 3;
 /** Cover by level. 1 hides most of a standing person, 2 all of them. Models grow evenly, so they never look stretched. */
 export const NEST = .88; // stacked crates sit into each other a little, so no light shows between them
-const LEVELS = [{}, {barrier:[1.35,1], powerbox:[1.5,1], crate:[1,4], cabinet:[1.5,1]}, {barrier:[1.7,1], powerbox:[1.85,1], crate:[1.1,5], cabinet:[1.85,1]}];
-for (const k of KINDS) { k.real=k.size; k.scale=1; k.stack=1; }
-export function coverSize(level){
-  for (const k of KINDS) { const [s,n]=LEVELS[level][k.name]||[1,1]; k.scale=s; k.stack=n; k.size=[k.real[0]*s,k.real[1]*s*(1+(n-1)*NEST),k.real[2]*s]; }
+// The covered car keeps the size of a small city car, so it can fit a large living room or a yard.
+const LEVELS = [{car:[.84,1]}, {barrier:[1.35,1], powerbox:[1.5,1], crate:[1,4], cabinet:[1.5,1], roadblock:[1.05,2], compressor:[1.15,1], car:[.84,1]},
+  {barrier:[1.7,1], powerbox:[1.85,1], crate:[1.1,5], cabinet:[1.85,1], roadblock:[1.25,2], compressor:[1.3,1], car:[.9,1]}];
+for (const k of KINDS) { if(k.made) k.size=k.sizes[0]; k.real=k.size; k.scale=1; k.stack=1; }
+export let level=0;
+export function coverSize(l){
+  level=l;
+  for (const k of KINDS) { if(k.made){ k.size=k.sizes[l]; continue; } const [s,n]=LEVELS[l][k.name]||[1,1]; k.scale=s; k.stack=n; k.size=[k.real[0]*s,k.real[1]*s*(1+(n-1)*NEST),k.real[2]*s]; }
 }
 export const XP = {target:25, capture:250, round:150, match:300};
 export const xpFor = l => 50*(l-1)*(l+2);
@@ -46,7 +60,7 @@ export class Gun {
 }
 
 // ---- floor geometry; points are [x,z] in metres, yaw in radians as three.js rotation.y ----
-const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+export const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 export function toLocal(p,pt){ const c=Math.cos(p.yaw),s=Math.sin(p.yaw),x=pt[0]-p.at[0],z=pt[1]-p.at[1]; return [x*c-z*s, x*s+z*c]; }
 export function propDistance(p,pt){
   const l=toLocal(p,pt),k=KINDS[p.kind].size,dx=Math.abs(l[0])-k[0]/2,dz=Math.abs(l[1])-k[2]/2;
@@ -88,20 +102,46 @@ export function reachable(map,step=.2,body=BODY){
       if(contains(map.boundary,p)&&edgeDistance(map.boundary,p)>=body-1e-6&&map.props.every(x=>propDistance(x,p)>=body)&&!(map.blocked||[]).some(f=>dist(f,p)<.2)) q.push([i+a,j+b]); } }
   return false;
 }
+/** The same walk test on a grid kept between tries, so hundreds of pieces can be tried in a moment. */
+class Walk {
+  constructor(map,S=.14,body=BODY+.03){
+    this.S=S; this.body=body; const xs=map.boundary.map(p=>p[0]),zs=map.boundary.map(p=>p[1]); this.x=Math.min(...xs); this.z=Math.min(...zs); this.W=Math.ceil((Math.max(...xs)-this.x)/S)+1; this.H=Math.ceil((Math.max(...zs)-this.z)/S)+1;
+    this.shut=new Uint8Array(this.W*this.H); this.seen=new Uint32Array(this.W*this.H); this.turn=0; this.q=new Int32Array(this.W*this.H);
+    for(let n=0;n<this.shut.length;n++){ const p=this.at(n); if(!contains(map.boundary,p)||edgeDistance(map.boundary,p)<body-.05||map.blocked.some(f=>dist(f,p)<.22)) this.shut[n]=1; }
+    [this.a,this.b]=map.bases.map(p=>this.near(p));
+  }
+  at(n){ return [this.x+n%this.W*this.S,this.z+Math.floor(n/this.W)*this.S]; }
+  near(p){ let b=-1,d=.5; for(let n=0;n<this.shut.length;n++) if(!this.shut[n]){ const e=dist(this.at(n),p); if(e<d){d=e;b=n;} } return b; }
+  /** Puts a piece down if people can still walk from start to start. */
+  put(p){
+    const k=KINDS[p.kind].size,r=Math.hypot(k[0],k[2])/2+this.body,{S,W,H,shut}=this,mine=[],i0=Math.max(0,Math.floor((p.at[0]-r-this.x)/S)),i1=Math.min(W-1,Math.ceil((p.at[0]+r-this.x)/S)),j0=Math.max(0,Math.floor((p.at[1]-r-this.z)/S)),j1=Math.min(H-1,Math.ceil((p.at[1]+r-this.z)/S));
+    for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){ const n=j*W+i; if(!shut[n]&&propDistance(p,this.at(n))<this.body){ shut[n]=2; mine.push(n); } }
+    if(this.open()){ p.cells=mine; return true; } for(const n of mine) shut[n]=0; return false;
+  }
+  lift(p){ for(const n of p.cells) this.shut[n]=0; }
+  open(){
+    const {shut,seen,q,W,H,a,b}=this; if(a<0||b<0||shut[a]||shut[b]) return false; const t=++this.turn; let h=0,e=0; q[e++]=a; seen[a]=t;
+    while(h<e){ const n=q[h++]; if(n===b) return true; const x=n%W; for(const m of [x?n-1:-1,x<W-1?n+1:-1,n-W,n+W<W*H?n+W:-1]) if(m>=0&&!shut[m]&&seen[m]!==t){ seen[m]=t; q[e++]=m; } }
+    return false;
+  }
+}
 /** Small rooms can come out without cover, so try a few layouts. Returns {map} or {problem}; the player's own base is index 0. */
-export function generate(boundary,targets=3,rnd=Math.random,{covers=true,level=0,bases,clear,blocked=[]}={}){
+export function generate(boundary,targets=3,rnd=Math.random,{covers=true,level=0,bases,clear=[],blocked=[]}={}){
   coverSize(level);
   let r,best;
   for(let i=0;i<60;i++){
     if(i===40&&level>1) coverSize(level=1); // no room for the largest
     // Tight rooms: cover first and pieces closer together; a walkable path is still guaranteed.
-    r=layout(boundary,targets,rnd,i<12?WALK:.3,i%2===1,covers,bases,clear,blocked);
+    r=layout(boundary,targets,rnd,i<4?WALK:i<12?.65:.3,i%2===1,covers,bases,clear,blocked);
     if(r.problem) return r;
     const cover=r.map.props.some(p=>KINDS[p.kind].cover),target=r.map.props.some(p=>p.kind===TARGET);
     r.level=level;
-    if((cover||!covers)&&target) return r;
-    if(!best||(covers?cover:target)) best=r;
+    // Of the first good layouts, the one with the most cover wins.
+    const n=(cover||!covers)&&target?1+r.map.props.reduce((a,p)=>a+(p.kind===CAR?4:KINDS[p.kind].cover?1:0),0):covers?cover*.5:target*.5;
+    if(!best||n>best.n){ best=r; r.n=n; }
+    if(best.n>=1&&(i>=7||!covers)) break;
   }
+  if(best.level!==level) coverSize(best.level);
   return best;
 }
 function layout(boundary,targets,rnd,space,coverFirst,covers,bases,clear,blocked){
@@ -115,17 +155,34 @@ function layout(boundary,targets,rnd,space,coverFirst,covers,bases,clear,blocked
   if(bases)[a,b]=bases;
   const map={boundary,bases:[a,b],props:[],blocked}; if(!reachable(map,step)) return {problem:"split"};
   const any=n=>Math.floor(rnd()*n),pick=()=>pts[any(pts.length)],mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],across=Math.atan2(b[0]-a[0],b[1]-a[1]);
-  const add=p=>{ if(!fits(boundary,p)||blocked.some(f=>propDistance(p,f)<.15)||[...map.bases,...(clear?[clear]:[])].some(h=>propDistance(p,h)<BASE_CLEAR)||map.props.some(o=>gap(p,o)<space)) return false;
-    map.props.push(p); if(reachable(map,step)) return true; map.props.pop(); return false; };
+  const walk=new Walk(map); if(!walk.open()) return {problem:"split"};
+  const add=(p,joint)=>{ if(!fits(boundary,p)||blocked.some(f=>propDistance(p,f)<.15)||[...map.bases,...clear].some(h=>propDistance(p,h)<BASE_CLEAR)||map.props.some(o=>o===joint?gap(p,o)<0:gap(p,o)<space)) return false;
+    if(!walk.put(p)) return false; map.props.push(p); return true; };
   const addTargets=n=>{for(let t=0,k=0;t<150&&k<n;t++)if(add({kind:TARGET,at:pick(),yaw:rnd()*6.28}))k++;};
-  const wanted=Math.min(8,Math.max(1,Math.round(A/4)));
+  const wanted=Math.min(16,Math.max(1,Math.round(A/2.6))),turn=()=>any(2)*Math.PI/2+(rnd()-.5)*.35;
+  // Most pieces follow the room's own walls, which leaves more usable floor than standing askew.
+  let side=0,long=0; boundary.forEach((p,i)=>{const q=boundary[(i+1)%boundary.length],l=dist(p,q); if(l>long){long=l;side=Math.atan2(q[0]-p[0],q[1]-p[1]);}});
+  const face=()=>(any(4)?side:across)+turn();
+  /** Sets a piece against the end of another, in line or square to it: corners and longer walls. */
+  const join=()=>{ const o=map.props[any(map.props.length)]; if(!o||!KINDS[o.kind].cover||o.kind===CAR) return; const p={kind:JOIN[any(JOIN.length)],yaw:o.yaw+(any(3)?Math.PI/2:0)},a=KINDS[o.kind].size,b=KINDS[p.kind].size,e=any(2)?1:-1,f=any(2)?1:-1,ux=[Math.cos(o.yaw),-Math.sin(o.yaw)],uz=[Math.sin(o.yaw),Math.cos(o.yaw)],square=p.yaw!==o.yaw,g=.02,x=square?e*(a[0]/2+g+b[2]/2):e*(a[0]/2+g+b[0]/2),z=square?f*(b[0]/2-a[2]/2):0;
+    p.at=[o.at[0]+ux[0]*x+uz[0]*z,o.at[1]+ux[1]*x+uz[1]*z]; if(!many(p)) add(p,o); };
+  const many=p=>map.props.filter(q=>q.kind===p.kind).length>=Math.max(2,wanted/4);
   if(!coverFirst) addTargets(1);
-  const before=map.props.length;
-  const first=any(4); if(covers) for(let k=0;k<4&&map.props.length===before;k++) add({kind:COVER[(first+k)%4],at:mid,yaw:across});
-  if(covers) for(let t=0;t<150&&map.props.length<wanted;t++){ const p={kind:COVER[any(4)],at:pick(),yaw:across+(rnd()-.5)*.87};
-    if(add(p)&&!add({...p,at:[2*mid[0]-p.at[0],2*mid[1]-p.at[1]]})) map.props.pop(); }
+  if(covers){
+    // A car first, while there is still room for one; then walls and heavy pieces, then slim ones in the gaps.
+    if(A>=13) for(let t=0;t<400;t++){ const e=any(boundary.length),p=boundary[e],q=boundary[(e+1)%boundary.length]; // parked along one of the sides
+      if(add({kind:CAR,at:pick(),yaw:Math.atan2(q[0]-p[0],q[1]-p[1])+(rnd()-.5)*.2})) break; }
+    const before=map.props.length,first=any(4),set=[BIGS,SLIM];
+    for(const list of set) for(let k=0;k<4&&map.props.length===before;k++) add({kind:list[(first+k)%4],at:mid,yaw:across});
+    for(let t=0;t<260&&map.props.length<wanted;t++){ const list=t<110?BIGS:COVER,p={kind:list[any(list.length)],at:pick(),yaw:face()};
+      if(p.kind===CAR||many(p)) continue;
+      if(add(p)&&!add({...p,at:[2*mid[0]-p.at[0],2*mid[1]-p.at[1]],yaw:p.yaw+Math.PI})&&bases===undefined&&t<60) walk.lift(map.props.pop()); }
+    // Slim pieces fill what is left; gaps stay wide enough to walk through.
+    const wide=space; space=Math.min(space,.6); for(let t=0;t<500&&map.props.length<wanted;t++){ const p={kind:t%3?SLIM[any(4)]:COVER[any(COVER.length)],at:pick(),yaw:face()}; if(t%4===1) join(); else if(p.kind!==CAR&&!many(p)) add(p); } space=wide;
+  }
   addTargets(coverFirst?targets:targets-1);
-  if(covers&&!map.props.some(p=>KINDS[p.kind].cover)) for(let t=0;t<150;t++) if(add({kind:COVER[1+t%3],at:pick(),yaw:across+(any(2)?Math.PI/2:0)})) break;
+  if(covers&&!map.props.some(p=>KINDS[p.kind].cover)) for(let t=0;t<150;t++) if(add({kind:SLIM[t%4],at:pick(),yaw:across+(any(2)?Math.PI/2:0)})) break;
+  for(const p of map.props) delete p.cells;
   return {map};
 }
 
@@ -137,25 +194,27 @@ export class BarrierRule {
   tick(phone,body,dt){ this.inside=body<=0?this.inside+dt:0; return this.inside>=.15?"out":Math.min(phone,body)<WARN?"near":"clear"; }
 }
 
-// ---- capture the flag for one player: three captures win a round, two rounds win ----
-export const ROUND=240, COUNTDOWN=5, RESPAWN=3, BASE_R=.9, TOUCH=.7;
-export class Solo {
-  constructor(map,on){ this.map=map; this.on=on; this.rounds=[0,0]; this.round=0; this.caps=0; this.targets=0; this.next(); }
-  next(){ this.round++; this.score=0; this.phase="countdown"; this.time=COUNTDOWN; this.alive=true; this.wait=0; this.home(); }
-  home(){ this.flag={at:this.map.bases[1],state:"home"}; }
-  tick(dt,body){
-    if(this.phase==="over") return;
-    this.time=Math.max(0,this.time-dt);
-    if(this.phase==="countdown"){ if(!this.time){this.phase="play";this.time=ROUND;this.on("go");} return; }
-    if(this.phase==="break"){ if(!this.time) { this.next(); this.on("round"); } return; }
-    const atBase=dist(body,this.map.bases[0]);
-    if(!this.alive){ if(atBase<=BASE_R&&(this.wait-=dt)<=0){this.alive=true;this.on("back");} }
-    else if(this.flag.state==="carried"){ this.flag.at=body;
-      if(atBase<=TOUCH){ this.score++; this.caps++; this.home(); this.on("capture"); } }
-    else if(dist(body,this.flag.at)<=TOUCH){ this.flag.state="carried"; this.on("taken"); }
-    if(this.score>=3) this.end(0); else if(!this.time) this.end(1);
-  }
-  kill(){ if(this.phase!=="play"||!this.alive) return false; this.alive=false; this.wait=RESPAWN;
-    if(this.flag.state==="carried") this.home(); this.on("dead"); return true; }
-  end(w){ this.rounds[w]++; this.won=w===0; const over=this.rounds[w]>=2; this.phase=over?"over":"break"; this.time=6; this.on(over?"over":"end"); }
+export const BASE_R=.9, TOUCH=.7;
+/** Up to n free places on the floor, as far as possible from each other and from the given ones. */
+export function spread(map,n,from=[],room=.45,rnd=Math.random){
+  const pts=[],xs=map.boundary.map(p=>p[0]),zs=map.boundary.map(p=>p[1]);
+  for(let x=Math.min(...xs);x<=Math.max(...xs);x+=.2)for(let z=Math.min(...zs);z<=Math.max(...zs);z+=.2){const p=[x,z]; if(free(map,p,room)) pts.push(p);}
+  const out=[]; if(!pts.length) return out;
+  while(out.length<n){ const all=[...from,...out]; if(!all.length){ out.push(pts[Math.floor(rnd()*pts.length)]); continue; }
+    let best=-1,at; for(const p of pts){ const d=Math.min(...all.map(q=>dist(p,q))); if(d>best){best=d;at=p;} } if(best<.5) break; out.push(at); }
+  return out;
 }
+export const free=(map,p,room=.35)=>contains(map.boundary,p)&&edgeDistance(map.boundary,p)>=Math.min(room,.3)&&map.props.every(x=>propDistance(x,p)>=room)&&!(map.blocked||[]).some(f=>dist(f,p)<.3);
+/** Nothing solid between two points [x,y,z]. */
+export function clearView(map,a,b){ const d=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],l=Math.hypot(...d)||1,u=d.map(v=>v/l); return !map.props.some(p=>KINDS[p.kind].cover&&rayProp(p,a,u)<l); }
+/** The same floor seen by another phone: turned by a and moved by x, z. */
+export const SAME={a:0,x:0,z:0};
+export const turnBy=(a,v)=>{const c=Math.cos(a),s=Math.sin(a);return [v[0]*c+v[1]*s,-v[0]*s+v[1]*c]};
+export const into=(t,p)=>{const q=turnBy(t.a,p);return [q[0]+t.x,q[1]+t.z]};
+export const back=(t,p)=>turnBy(-t.a,[p[0]-t.x,p[1]-t.z]);
+/** Turn and shift that carries points a1,a2 onto b1,b2. off: how far the two lengths disagree. */
+export function match2(a1,a2,b1,b2){
+  const ang=(p,q)=>Math.atan2(q[0]-p[0],q[1]-p[1]),a=ang(b1,b2)-ang(a1,a2),am=[(a1[0]+a2[0])/2,(a1[1]+a2[1])/2],bm=[(b1[0]+b2[0])/2,(b1[1]+b2[1])/2],q=turnBy(a,am);
+  return {a,x:bm[0]-q[0],z:bm[1]-q[1],ratio:dist(b1,b2)/Math.max(.01,dist(a1,a2))};
+}
+export const moveMap=(t,m)=>({...m,boundary:m.boundary.map(p=>into(t,p)),bases:m.bases.map(p=>into(t,p)),blocked:(m.blocked||[]).map(p=>into(t,p)),props:m.props.map(p=>({...p,at:into(t,p.at),yaw:p.yaw+t.a}))});

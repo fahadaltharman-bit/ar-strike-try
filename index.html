@@ -9,34 +9,71 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body class="s-menu">
 <canvas id="view"></canvas>
 
 <section id="menu" class="screen">
-  <div class="sheet">
-    <h1 dir="ltr">AR STRIKE</h1>
-    <p class="lead">غرفتك هي الساحة. نسخة تجربة للعب لحالك.</p>
-    <ul>
-      <li>فضّ مساحة 2.5 × 2.5 متر على الأقل، وبعيد عن الدرج والزجاج.</li>
-      <li>انتبه للأثاث والناس: الحواجز اللي تشوفها وهمية، والجدار حقيقي.</li>
-      <li>أفضل شي: إضاءة قوية، وأرض فيها نقشة أو سجادة.</li>
-    </ul>
-    <label class="check"><input type="checkbox" id="all"> افتح كل الأسلحة للتجربة</label>
-    <div class="seg" role="group" aria-label="وضعك"><span>تلعب وأنت</span><button data-posture="stand">واقف</button><button data-posture="sit">جالس</button></div>
-    <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
-    <button id="start" class="main" disabled>جاري التحميل…</button>
-    <p class="small">صورة الكاميرا تُعالج داخل جوالك، واللعبة ما ترسلها لأي مكان.</p>
+  <div class="sheet wide">
+    <div class="head"><h1 dir="ltr">AR STRIKE</h1><label class="name"><span>اسمك</span><input id="name" maxlength="12" autocomplete="off" enterkeyhint="done" placeholder="اكتب اسمك"></label></div>
+    <p class="warn" id="nameErr" hidden>اكتب اسمك أول عشان يعرفونك الباقين.</p>
+    <div id="invited" hidden>
+      <p class="lead">انت مدعو لغرفة <b id="inviteCode" dir="ltr"></b></p>
+      <button id="enter" class="main" disabled>جاري التحميل…</button>
+      <button id="noInvite" class="plain">القائمة</button>
+    </div>
+    <div id="choices">
+      <div class="modes" id="modes" role="group" aria-label="الطور"></div>
+      <p class="small" id="modeHint"></p>
+      <div class="two"><button id="start" class="main" disabled>جاري التحميل…</button><button id="host" disabled>سوّ غرفة لأصحابك</button></div>
+      <div class="join"><input id="code" dir="ltr" maxlength="5" autocomplete="off" autocapitalize="characters" placeholder="رمز الغرفة" aria-label="رمز الغرفة"><button id="join" disabled>ادخل غرفة</button></div>
+      <details id="options"><summary>الإعدادات</summary>
+        <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
+        <div class="seg" role="group" aria-label="الدرونات"><span>درونات التدريب</span><button data-bots="1">1</button><button data-bots="2">2</button><button data-bots="3">3</button><button data-bots="4">4</button></div>
+        <div class="seg" role="group" aria-label="وضعك"><span>تلعب وأنت</span><button data-posture="stand">واقف</button><button data-posture="sit">جالس</button></div>
+        <label class="check"><input type="checkbox" id="all"> افتح كل الأسلحة للتجربة</label>
+      </details>
+    </div>
+    <p class="small">فضّ المساحة من الأثاث، وابعد عن الدرج والزجاج. الحواجز وهمية وما تحميك، والجدار حقيقي. صورة الكاميرا ما تطلع من جوالك.</p>
     <details><summary>عن النسخة والرخص</summary>
       <p class="small">التتبع: <a href="https://8thwall.org">XR Engine من Niantic Spatial</a> © 2026 Niantic Spatial, Inc. يُقدَّم كما هو بدون ضمان، حسب <a href="https://github.com/8thwall/engine/blob/main/LICENSE">رخصته</a>. هذه اللعبة غير تابعة لهم.</p>
-      <p class="small">المجسمات: <a href="https://polyhaven.com">Poly Haven</a> (CC0). الأصوات: <a href="https://opengameart.org">OpenGameArt</a> (CC0). الرسم: three.js (MIT).</p>
+      <p class="small">المجسمات والأسطح: <a href="https://polyhaven.com">Poly Haven</a> (CC0). الأصوات: <a href="https://opengameart.org">OpenGameArt</a> (CC0). الرسم: three.js (MIT).</p>
+      <p class="small">اللعب الجماعي: الجوالات تتصل ببعض مباشرة. خدمة <a href="https://peerjs.com">PeerJS</a> (MIT) المجانية تعرّفهم على بعض برمز الغرفة وعنوان الشبكة، وخادم من Google يساعد كل جوال يعرف عنوانه. إذا شبكتك تمنع الاتصال المباشر تمر بيانات اللعب (الاسم والمواقع والطلقات) مشفّرة عبر خوادم PeerJS. صورة الكاميرا ما تنرسل لأحد.</p>
     </details>
   </div>
 </section>
 
+<section id="lobby" class="screen">
+  <div class="sheet wide">
+    <div class="head"><h2 id="lobbyTitle">الغرفة</h2><b class="code" id="lobbyCode" dir="ltr"></b></div>
+    <button id="share" class="main">أرسل الرابط لأصحابك</button>
+    <ul class="people" id="people"></ul>
+    <div class="seg" role="group" aria-label="توزيع الفرق" id="teamRow"><span>توزيع الفرق</span><button data-random="1">عشوائي</button><button data-random="0">كل واحد يختار</button></div>
+    <div class="seg" role="group" aria-label="فريقك" id="pickRow"><span>فريقك</span><button data-team="0" class="blue">الأزرق</button><button data-team="1" class="red">الأحمر</button></div>
+    <div id="hostRows">
+      <div class="modes" id="modes2" role="group" aria-label="الطور"></div>
+      <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
+      <div class="seg" role="group" aria-label="الدرونات"><span>درونات تكمل الفرق</span><button data-fill="0">بدون</button><button data-fill="1">1</button><button data-fill="2">2</button><button data-fill="4">4</button></div>
+    </div>
+    <p class="small" id="lobbyMode"></p>
+    <button id="place">جهّز الساحة</button>
+    <button id="begin" class="main">ابدأ المباراة</button>
+    <p class="small" id="lobbyWait"></p>
+    <button id="leave" class="plain">اطلع من الغرفة</button>
+  </div>
+</section>
+
+<section id="places" class="screen"><div class="sheet">
+  <h2>وين بتلعب؟</h2>
+  <div id="placeList"></div>
+  <button id="newPlace" class="main">ارسم ساحة جديدة</button>
+  <p class="small">الأماكن تنحفظ في هذا الجوال 7 أيام.</p>
+  <button id="placesBack" class="plain">رجوع</button></div></section>
+
 <section id="mark" class="screen clear">
   <div class="banner" id="markText"></div>
+  <div class="guide" id="guide" hidden><svg id="plan" viewBox="0 0 100 100" aria-hidden="true"></svg><img id="photo" alt="صورة النقطة" hidden></div>
   <div class="row bottom">
     <button id="undo">تراجع</button>
     <button id="corner" class="main">حط زاوية</button>
@@ -45,14 +82,19 @@
 </section>
 
 <section id="hud" class="screen clear" dir="ltr">
+  <div id="hurt"></div>
   <div class="top">
     <button id="pause" aria-label="إيقاف">II</button>
-    <div class="score"><b id="caps">0/3</b><span id="clock">4:00</span><b id="round"></b></div>
+    <div class="score" id="score"><b class="blue" id="s0"></b><span id="clock"></span><b class="red" id="s1"></b><em id="round"></em></div>
   </div>
   <div class="goal" id="goal" dir="rtl"></div>
+  <div id="feed" dir="rtl"></div>
+  <div id="tags"></div>
+  <div id="way" hidden><i></i><span></span></div>
   <div class="cross" id="cross"><i></i><i></i><i></i><i></i><u></u></div>
   <div class="hitmark" id="hitmark"></div>
   <div class="gun">
+    <span class="hp"><s><i id="hpbar"></i></s><em id="hp"></em></span>
     <span id="gunName"></span><b id="ammo"></b>
     <span class="xp"><em id="level"></em><s><i id="xpbar"></i></s></span>
   </div>
@@ -67,16 +109,19 @@
 
 <section id="paused" class="screen"><div class="sheet"><h2>موقّفة</h2>
   <button id="resume" class="main">كمّل اللعب</button>
-  <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
-  <div class="seg"><span>الأشياء طايرة أو غارقة؟</span><button id="down">نزّلها</button><button id="up">ارفعها</button></div>
+  <p class="small" id="pausedNote"></p>
+  <button id="realign">الأشياء تحركت؟ اضبط المكان</button>
+  <div class="seg host" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
+  <div class="seg"><span>طايرة أو غارقة؟</span><button id="down">نزّلها</button><button id="up">ارفعها</button></div>
   <div class="seg"><span>الأثاث يخفي اللي وراه</span><button id="hide" aria-pressed="true">شغّال</button></div>
-  <button id="remark">ارسم الساحة من جديد</button>
-  <button id="quit">القائمة</button></div></section>
+  <button id="quit">اطلع من المباراة</button></div></section>
 <section id="result" class="screen"><div class="sheet"><h2 id="resTitle"></h2><p class="lead" id="resText"></p>
+  <ul class="people" id="resPeople"></ul>
   <button id="again" class="main">العب مرة ثانية</button>
-  <button id="remark2">ارسم ساحة جديدة</button></div></section>
+  <button id="change">غيّر الطور أو الساحة</button>
+  <p class="small" id="resWait" hidden>صاحب الغرفة يبدأ المباراة الجاية.</p></div></section>
 <section id="error" class="screen"><div class="sheet"><h2 id="errTitle"></h2><p id="errText"></p>
   <button id="retry" class="main">حاول مرة ثانية</button></div></section>
-<script src="game.js?v=3"></script>
+<script src="game.js?v=4"></script>
 </body>
 </html>
