@@ -176,7 +176,12 @@ export class World {
   /** Phone position in floor metres. */
   eye() { return this.root.worldToLocal(this.camera.getWorldPosition(V(0, 0, 0))); }
   /** height: real floor in the tracker's space. k: tracker units per real metre. */
-  setFloor(height, k) { this.k = k; this.root.position.y = height; this.root.scale.setScalar(k); this.root.updateMatrixWorld(true); }
+  setFloor(height, k) { this.k = k; this.root.position.set(0, height, 0); this.root.scale.setScalar(k); this.root.updateMatrixWorld(true); }
+  /** Change size around the player, so nothing seems to move on screen and the player keeps their place on the map. */
+  rescale(k) {
+    const c = this.camera.getWorldPosition(V(0, 0, 0)), f = k / this.k, p = this.root.position;
+    p.x = c.x + (p.x - c.x) * f; p.z = c.z + (p.z - c.z) * f; this.k = k; this.root.scale.setScalar(k); this.root.updateMatrixWorld(true); this.fitShadow();
+  }
   nudge(d) { this.root.position.y += d; this.root.updateMatrixWorld(true); }
 
   floorPoint() {
@@ -224,7 +229,18 @@ export class World {
     const r = Math.max(2, ...map.boundary.map(p => Math.hypot(p[0] - map.bases[0][0], p[1] - map.bases[0][1])));
     const mid = [(map.bases[0][0] + map.bases[1][0]) / 2, (map.bases[0][1] + map.bases[1][1]) / 2];
     this.sun.target.position.set(mid[0], 0, mid[1]); this.sun.position.set(mid[0] + 1.6, 5, mid[1] + 1.1);
-    const s = this.sun.shadow.camera, e = r * this.k; s.left = s.bottom = -e; s.right = s.top = e; s.near = .5 * this.k; s.far = 9 * this.k; s.updateProjectionMatrix();
+    this.reach = r; this.fitShadow();
+  }
+  fitShadow() {
+    const s = this.sun.shadow.camera, e = (this.reach || 2) * this.k; s.left = s.bottom = -e; s.right = s.top = e; s.near = .5 * this.k; s.far = 9 * this.k; s.updateProjectionMatrix();
+  }
+
+  /** Invisible columns where real furniture stands, so it hides the virtual things behind it. */
+  occlude(list, cell) {
+    if (!this.hider) { this.hider = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, .5, 0), new THREE.MeshBasicMaterial({colorWrite: false}), 400); this.hider.frustumCulled = false; this.hider.renderOrder = -10; this.root.add(this.hider); }
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), n = Math.min(400, list.length);
+    for (let i = 0; i < n; i++) { const [x, z, h] = list[i]; this.hider.setMatrixAt(i, m.compose(V(x, 0, z), q, V(cell * 1.05, h, cell * 1.05))); }
+    this.hider.count = n; this.hider.instanceMatrix.needsUpdate = true;
   }
 
   clearMap() {

@@ -1,26 +1,28 @@
 import * as THREE from "three";
-import {WEAPONS, KINDS, TARGET, XP, xpFor, levelFor, Gun, generate, triangulate, propDistance, rayProp, contains, edgeDistance, area, BarrierRule, Solo} from "./core.js";
+import {WEAPONS, KINDS, TARGET, XP, xpFor, levelFor, Gun, generate, propDistance, rayProp, contains, edgeDistance, area, BarrierRule, Solo} from "./core.js";
 import {World, loadAssets} from "./world.js";
+import {Room} from "./room.js";
 import * as sound from "./sound.js";
 
 const $ = id => document.getElementById(id), SIM = new URLSearchParams(location.search).has("sim");
 const EYE = 1.35; // how high a standing person holds the phone; sets the scale of the room
 let world, state = "menu", ready = false, running = false, tracking = "wait", trackLost = 0, time = 0;
 let tilted = 0, nudged = false, tiltShown = false;
-let step = "corners", look1 = null, lookMiss = 0;
+let step = "corners", room = new Room(), lift = 0, drift = 1, scanFor = 0, posture = "stand", occluders = true;
 let corners = [], map, match, rule, guns, current = 0, outside = false, near = "clear", stats;
 const hold = {fire: false, aim: false};
 const store = {get xp() { try { return +localStorage.xp || 0; } catch { return 0; } }, set xp(v) { try { localStorage.xp = v; } catch { /* private tab */ } }};
 let xp = store.xp;
-const coverStore = {get v() { try { return localStorage.cover || "big"; } catch { return "big"; } }, set v(x) { try { localStorage.cover = x; } catch { /* private tab */ } }};
-let cover = coverStore.v; // "big" | "normal" | "off"
+const coverStore = {get v() { try { return localStorage.cover2 || "huge"; } catch { return "huge"; } }, set v(x) { try { localStorage.cover2 = x; } catch { /* private tab */ } }};
+let cover = coverStore.v; // "huge" | "big" | "normal" | "off"
+const coverOptions = () => ({covers: cover !== "off", level: {huge: 2, big: 1}[cover] || 0});
 
 function go(s) {
   state = s; document.body.className = "s-" + s; hold.fire = hold.aim = false; $("aim").classList.remove("on");
   if (world) { world.reticle.visible = world.grid.visible = world.pin.visible = false; world.marks.visible = s === "mark"; }
   setAlert(""); clearToast();
 }
-let toastFor = 0;
+let toastFor = 0, occludeIn = 0;
 const clearToast = () => { toastFor = 0; $("toast").classList.remove("on"); };
 const toast = (t, s = 2) => { $("toast").textContent = t; $("toast").classList.add("on"); toastFor = s; };
 let alertNow;
@@ -34,54 +36,58 @@ function fail(title, text) { $("errTitle").textContent = title; $("errText").tex
 function startMark() {
   corners = []; map = match = null; world.clearMap(); world.showGun(-1); world.carry && (world.gun = null);
   // First the height of the real floor: without it things float and come out the wrong size.
-  world.setFloor(0, 1); step = "floor1"; look1 = null; lookMiss = 0;
+  world.setFloor(0, 1); step = "scan"; lift = 0; scanFor = 0; room.recent = []; room.eyes = []; room.steady = 0; drift = 1;
   go("mark"); refreshMark();
 }
-function look() {
-  const d = world.camera.getWorldDirection(new THREE.Vector3()), o = world.camera.getWorldPosition(new THREE.Vector3());
-  if (d.y > -.25) return toast("وجّه الجوال للأرض أكثر");
-  const now = {o: o.toArray(), d: d.toArray()};
-  sound.play("mark");
-  if (step === "floor1") { look1 = now; step = "floor2"; return refreshMark(); }
-  const r = triangulate(look1, now), eye = (look1.o[1] + now.o[1]) / 2, k = (eye - r.height) / EYE;
-  if (r.problem === "close") return toast("قريب من مكانك الأول. امش خطوة زيادة للجنب", 3);
-  if (r.problem || !(k > .45 && k < 2.6)) {
-    step = "floor1"; refreshMark();
-    return toast(++lookMiss > 1 ? "ما ضبطت. اختر علامة أوضح، أو اضغط «تخطّ»" : "ما ضبطت. وجّه النقطة على نفس العلامة بالضبط مرتين", 3.5);
-  }
-  world.setFloor(r.height, k); step = "corners"; refreshMark(); toast("انضبطت الأرض. شوف الشبكة لاصقة فيها", 3);
+/** Real phone height while starting, which sets the true size of everything. */
+const eyeHeight = () => posture === "sit" ? .95 : EYE;
+function scanned() {
+  world.setFloor(room.floor, Math.min(2.6, Math.max(.45, room.eye / eyeHeight()))); step = "corners"; sound.play("go"); refreshMark(); toast("لقينا الأرض. الشبكة لازم تكون لاصقة فيها", 3);
+}
+/** The tracker keeps changing its mind about the floor, so follow it gently all the time. */
+function followFloor(dt) {
+  if (room.floor === null || step === "scan") return;
+  room.playing = state === "play"; const before = world.k, goal = room.scale(eyeHeight(), world.k), most = world.k * .12 * dt, dk = goal - world.k;
+  if (Math.abs(dk) > world.k * .015 && dt > 0) world.rescale(world.k + Math.sign(dk) * Math.min(Math.abs(dk), most));
+  if ((drift *= world.k / before) > 1.15 || drift < .87) { room.cells.clear(); drift = 1; } // furniture was measured at the old size
+  const d = room.floor + lift * world.k - world.root.position.y; if (Math.abs(d) > .012) world.nudge(d * Math.min(1, dt * (state === "play" ? 1.2 : 4)));
 }
 function refreshMark() {
   const n = corners.length;
-  const floor = step !== "corners";
-  $("undo").textContent = floor ? "تخطّ" : "تراجع"; $("corner").textContent = floor ? "هذي العلامة" : "حط زاوية"; $("done").hidden = floor; $("dot").hidden = !floor;
+  const floor = step === "scan";
+  $("undo").textContent = floor ? "تخطّ" : "تراجع"; $("corner").hidden = $("done").hidden = floor; $("undo").hidden = floor && scanFor < 12;
   $("undo").disabled = floor ? tracking === "wait" : !n; $("done").disabled = n < 3;
   $("corner").disabled = tracking === "wait";
   $("markText").textContent = tiltShown ? "الجوال مايل: امسكه بالطول، أو فك قفل الدوران إذا تبي تلعب بالعرض." : tracking === "wait" ? "وقف، وامسك الجوال عند صدرك، ووجّهه للأرض، وحرّكه بشويش يمين ويسار."
-    : step === "floor1" ? "نثبّت الأرض: وجّه النقطة على علامة واضحة في الأرض (طرف سجادة أو بلاطة)، واضغط «هذي العلامة»."
-    : step === "floor2" ? "امش خطوة أو خطوتين للجنب، ووجّه النقطة على نفس العلامة بالضبط، واضغط مرة ثانية."
+    : floor ? scanFor < 8 ? "نبحث عن الأرض… وجّه الجوال للأرض وامش خطوتين يمين ويسار بشويش." : "ما لقيناها للحين. ابعد عن الكرسي، ووجّه الجوال على أرض فيها نقشة أو سجادة."
     : n === 0 ? "وجّه الدائرة على زاوية من المساحة الفاضية، واضغط «حط زاوية»."
     : n < 3 ? `امش للزاوية اللي بعدها (${n} من 3 على الأقل). خلّ الخط بعيد عن الجدار والأثاث.`
     : `${area(corners).toFixed(1)} متر مربع. حط زوايا زيادة، أو اضغط «ابنِ الساحة».`;
 }
 function addCorner() {
-  if (step !== "corners") return look();
   const p = world.floorPoint(); if (!p) return toast("وجّه الجوال للأرض أكثر");
   if (corners.some(c => Math.hypot(c[0] - p[0], c[1] - p[1]) < .4)) return toast("ابعد عن الزاوية السابقة");
   corners.push(p); sound.play("mark"); refreshMark();
 }
 function buildMap() {
-  const r = generate(corners, 3, Math.random, {covers: cover !== "off", big: cover === "big"});
+  const blocked = furniture().filter(f => contains(corners, f)).map(f => [f[0], f[1]]);
+  let r = generate(corners, 3, Math.random, {...coverOptions(), blocked}), full = false;
+  if (r.problem && r.problem !== "shape" && blocked.length) { r = generate(corners, 3, Math.random, coverOptions()); full = true; }
   if (r.problem) return toast(r.problem === "small" ? `المساحة صغيرة: أطول مسافة ${r.longest.toFixed(1)} متر، ونحتاج مترين` : r.problem === "shape" ? "الخطوط متقاطعة. تراجع وامش على الزوايا بالترتيب" : "المساحة مقطوعة من النص. وسّعها", 3.5);
   map = r.map; world.build(map); startMatch();
+  if (full || blocked.length > 6) toast("فيه أثاث داخل الساحة. انتبه له، والأفضل تشيله", 4);
+  else if (cover === "huge" && r.level < 2) toast("المساحة ما تكفي للضخمة، فحطيت الكبيرة", 4);
 }
+/** Real furniture in floor metres: [x, z, height]. */
+const furniture = () => room.furniture.map(([x, z, h]) => [(x - world.root.position.x) / world.k, (z - world.root.position.z) / world.k, h / world.k]);
 
+function setPosture(v) { posture = v; for (const b of document.querySelectorAll("[data-posture]")) b.setAttribute("aria-pressed", b.dataset.posture === v); }
 function setCover(v) {
   cover = coverStore.v = v; for (const b of document.querySelectorAll("[data-cover]")) b.setAttribute("aria-pressed", b.dataset.cover === v);
   if (!match) return;
   // Mid-match: same bases, new pieces, never on top of the player.
   world.carry(false, map.bases[1]); const held = match.flag.state === "carried";
-  const r = generate(map.boundary, 3, Math.random, {covers: v !== "off", big: v === "big", bases: map.bases, clear: body()}); if (r.problem) return;
+  const r = generate(map.boundary, 3, Math.random, {...coverOptions(), blocked: map.blocked, bases: map.bases, clear: body()}); if (r.problem) return;
   map = match.map = r.map; world.build(map); if (held) world.carry(true); rule = new BarrierRule();
 }
 
@@ -208,12 +214,15 @@ function frame(dt) {
   if (state === "mark") {
     // On its side: either the phone's rotation is locked, or the engine missed the turn while starting.
     const side = tracking === "ok" && Math.abs(world.camera.matrixWorld.elements[1]) > .7; tilted = side ? tilted + dt : 0;
-    if (tilted > 1 && !nudged) { nudged = true; dispatchEvent(new Event("orientationchange")); if (!corners.length) window.XR8?.XrController.recenter(); }
+    if (tilted > 1 && !nudged) { nudged = true; dispatchEvent(new Event("orientationchange")); if (!corners.length) { window.XR8?.XrController.recenter(); room = new Room(); } }
     if ((tilted > 2.5) !== tiltShown) { tiltShown = !tiltShown; refreshMark(); }
     const p = tracking === "ok" && world.floorPoint(), on = step === "corners"; world.reticle.visible = world.grid.visible = !!p && on;
     if (p) { world.reticle.position.set(p[0], .006, p[1]); world.grid.material.uniforms.c.value.set(p[0], p[1]); }
     world.drawMarks(corners, p);
   }
+  if (state === "mark" && step === "scan" && tracking === "ok") { const was = scanFor; scanFor += dt; if (room.steady >= 4) scanned(); else for (const t of [8, 12]) if (was < t && scanFor >= t) refreshMark(); }
+  followFloor(dt);
+  if ((occludeIn -= dt) < 0) { occludeIn = .5; world.occlude(map && occluders && room.floor !== null ? furniture() : [], Room.CELL / world.k); }
   if (state === "play") play(dt);
   world.tick(dt, time);
 }
@@ -233,11 +242,11 @@ function fitCanvas() {
   if (c.height !== h) c.height = h;
 }
 function runEngine() {
-  let last = 0;
+  let last = 0, frames = 0;
   fitCanvas();
   // iPhones report the new size a moment after the turn.
   for (const e of ["resize", "orientationchange"]) addEventListener(e, () => { fitCanvas(); setTimeout(fitCanvas, 300); setTimeout(fitCanvas, 900); });
-  XR8.XrController.configure({enableLighting: true, disableWorldTracking: false, scale: "responsive"});
+  XR8.XrController.configure({enableLighting: true, enableWorldPoints: true, disableWorldTracking: false, scale: "responsive"});
   XR8.addCameraPipelineModules([
     XR8.GlTextureRenderer.pipelineModule(), XR8.Threejs.pipelineModule(), XR8.XrController.pipelineModule(),
     {
@@ -254,6 +263,7 @@ function runEngine() {
         tracking = r.trackingStatus === "NORMAL" ? "ok" : r.trackingReason === "INITIALIZING" || tracking === "wait" ? "wait" : "lost";
         if (was !== tracking && state === "mark") refreshMark();
         if (r.lighting) world.light(r.lighting.exposure);
+        if (tracking === "ok" && ++frames % 8 === 0 && r.worldPoints?.length) room.add(r.worldPoints.map(w => [w.position.x, w.position.y, w.position.z, w.confidence]), world.camera.position.toArray());
         const now = performance.now(); frame(last ? (now - last) / 1000 : .016); last = now;
       },
       onCameraStatusChange({status}) {
@@ -272,9 +282,9 @@ function runSim() {
   const size = () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.fov = innerWidth > innerHeight ? 45 : 65; camera.updateProjectionMatrix(); }; size(); addEventListener("resize", size);
   const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d"); g.fillStyle = "#8d7a63"; g.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(${Math.random() < .5 ? "40,30,20" : "200,180,150"},.12)`; g.fillRect(Math.random() * 256, Math.random() * 256, 40, 2); } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(5, 5);
-  const off = +new URLSearchParams(location.search).get("off") || 0, room = new THREE.Group(); room.position.y = off; scene.add(room);
-  room.add(new THREE.Mesh(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({map: t, toneMapped: false})));
-  const walls = new THREE.Mesh(new THREE.BoxGeometry(10, 2.8, 10), new THREE.MeshBasicMaterial({color: 0xb9b6ad, side: THREE.BackSide, toneMapped: false})); walls.position.y = 1.39; room.add(walls);
+  const off = +new URLSearchParams(location.search).get("off") || 0, stage = new THREE.Group(); stage.position.y = off; scene.add(stage);
+  stage.add(new THREE.Mesh(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({map: t, toneMapped: false})));
+  const walls = new THREE.Mesh(new THREE.BoxGeometry(10, 2.8, 10), new THREE.MeshBasicMaterial({color: 0xb9b6ad, side: THREE.BackSide, toneMapped: false})); walls.position.y = 1.39; stage.add(walls);
   world = new World(scene, camera, renderer); tracking = "ok"; running = true; startMark();
   const keys = {}; addEventListener("keydown", e => keys[e.code] = 1); addEventListener("keyup", e => keys[e.code] = 0);
   addEventListener("pointermove", e => { if (e.buttons && e.target === canvas || e.buttons && e.target.classList.contains("screen")) { camera.rotation.y -= e.movementX * .004; camera.rotation.x = Math.max(-1.5, Math.min(1.5, camera.rotation.x - e.movementY * .004)); } });
@@ -285,7 +295,7 @@ function runSim() {
   };
   let last = performance.now(), auto = true;
   renderer.setAnimationLoop(() => { const n = performance.now(); if (auto) advance((n - last) / 1000); last = n; });
-  window.sim = {sound, step: advance, camera, hold, world, get auto() { return auto; }, set auto(v) { auto = v; }, get s() { return {state, map, match, guns, current, xp, near, corners, tracking, step, cover}; }, set tracking(v) { tracking = v; }, renderer};
+  window.sim = {sound, get room() { return room; }, step: advance, camera, hold, world, get auto() { return auto; }, set auto(v) { auto = v; }, get s() { return {state, map, match, guns, current, xp, near, corners, tracking, step, cover}; }, set tracking(v) { tracking = v; }, renderer};
 }
 
 async function begin() {
@@ -305,13 +315,15 @@ async function begin() {
 // ---- controls ----
 const tap = (id, fn) => $(id).addEventListener("click", fn);
 const press = (id, on, off) => { const e = $(id); e.addEventListener("pointerdown", ev => { ev.preventDefault(); try { e.setPointerCapture(ev.pointerId); } catch { /* synthetic */ } on(); }); if (off) for (const n of ["pointerup", "pointercancel", "lostpointercapture"]) e.addEventListener(n, off); };
-tap("start", begin); tap("corner", addCorner); tap("undo", () => { if (step !== "corners") { step = "corners"; world.setFloor(0, 1); } else corners.pop(); refreshMark(); }); tap("done", buildMap);
+tap("start", begin); tap("corner", addCorner); tap("undo", () => { if (step === "scan") { step = "corners"; world.setFloor(0, EYE / eyeHeight()); } else corners.pop(); refreshMark(); }); tap("done", buildMap);
 press("fire", () => hold.fire = true, () => hold.fire = false);
 press("aim", () => { hold.aim = !hold.aim; $("aim").classList.toggle("on", hold.aim); });
 press("reload", () => { if (match?.alive && guns[current].reload()) reloadSound(); });
 press("swap", () => { if (match?.alive) swap(); });
 for (const b of document.querySelectorAll("[data-cover]")) b.addEventListener("click", () => setCover(b.dataset.cover)); setCover(cover);
-tap("up", () => world.nudge(.03)); tap("down", () => world.nudge(-.03));
+for (const b of document.querySelectorAll("[data-posture]")) b.addEventListener("click", () => setPosture(b.dataset.posture)); setPosture("stand");
+tap("up", () => { lift += .03; world.nudge(.03 * world.k); }); tap("down", () => { lift -= .03; world.nudge(-.03 * world.k); });
+tap("hide", () => { occluders = !occluders; $("hide").setAttribute("aria-pressed", occluders); $("hide").textContent = occluders ? "شغّال" : "مطفي"; occludeIn = 0; });
 tap("pause", () => go("paused")); tap("resume", () => go("play"));
 for (const id of ["remark", "remark2"]) tap(id, () => { world.carry(false, [0, 0]); startMark(); });
 tap("quit", () => { world.carry(false, [0, 0]); world.clearMap(); world.showGun(-1); match = null; go("menu"); });
@@ -329,3 +341,4 @@ const phone = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigato
     ready = true; $("start").disabled = false; $("start").textContent = "ابدأ";
   } catch (e) { console.error(e); fail("ما كمّل التحميل", "تأكد من الإنترنت وحاول مرة ثانية."); }
 })();
+if (location.search.includes("debug")) window.dbg = {get room() { return room; }, get world() { return world; }, get s() { return {state, step, map, corners, tracking}; }};

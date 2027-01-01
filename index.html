@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body class="s-menu">
 <canvas id="view"></canvas>
@@ -24,7 +24,8 @@
       <li>أفضل شي: إضاءة قوية، وأرض فيها نقشة أو سجادة.</li>
     </ul>
     <label class="check"><input type="checkbox" id="all"> افتح كل الأسلحة للتجربة</label>
-    <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
+    <div class="seg" role="group" aria-label="وضعك"><span>تلعب وأنت</span><button data-posture="stand">واقف</button><button data-posture="sit">جالس</button></div>
+    <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
     <button id="start" class="main" disabled>جاري التحميل…</button>
     <p class="small">صورة الكاميرا تُعالج داخل جوالك، واللعبة ما ترسلها لأي مكان.</p>
     <details><summary>عن النسخة والرخص</summary>
@@ -35,7 +36,7 @@
 </section>
 
 <section id="mark" class="screen clear">
-  <div class="banner" id="markText"></div><div id="dot" hidden></div>
+  <div class="banner" id="markText"></div>
   <div class="row bottom">
     <button id="undo">تراجع</button>
     <button id="corner" class="main">حط زاوية</button>
@@ -66,8 +67,9 @@
 
 <section id="paused" class="screen"><div class="sheet"><h2>موقّفة</h2>
   <button id="resume" class="main">كمّل اللعب</button>
-  <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
+  <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
   <div class="seg"><span>الأشياء طايرة أو غارقة؟</span><button id="down">نزّلها</button><button id="up">ارفعها</button></div>
+  <div class="seg"><span>الأثاث يخفي اللي وراه</span><button id="hide" aria-pressed="true">شغّال</button></div>
   <button id="remark">ارسم الساحة من جديد</button>
   <button id="quit">القائمة</button></div></section>
 <section id="result" class="screen"><div class="sheet"><h2 id="resTitle"></h2><p class="lead" id="resText"></p>
@@ -75,6 +77,6 @@
   <button id="remark2">ارسم ساحة جديدة</button></div></section>
 <section id="error" class="screen"><div class="sheet"><h2 id="errTitle"></h2><p id="errText"></p>
   <button id="retry" class="main">حاول مرة ثانية</button></div></section>
-<script src="game.js?v=2"></script>
+<script src="game.js?v=3"></script>
 </body>
 </html>
