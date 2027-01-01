@@ -11,6 +11,22 @@ export const KINDS = [
   {name:"barrel", size:[.563,.88,.563]},
 ];
 export const TARGET = 3;
+/** Big cover hides a standing person: larger cabinets and blocks, crates stacked four high. Real proportions are kept. */
+export const NEST = .88; // stacked crates sit into each other a little, so no light shows between them
+const BIG = {barrier:[1.35,1], powerbox:[1.5,1], crate:[1,4]};
+for (const k of KINDS) { k.real=k.size; k.scale=1; k.stack=1; }
+export function coverSize(big){
+  for (const k of KINDS) { const [s,n]=big&&BIG[k.name]||[1,1]; k.scale=s; k.stack=n; k.size=[k.real[0]*s,k.real[1]*s*(1+(n-1)*NEST),k.real[2]*s]; }
+}
+/** Two looks at the same spot on the floor from different places give its true height. */
+export function triangulate(a,b){
+  const d=a.d[0]*b.d[0]+a.d[1]*b.d[1]+a.d[2]*b.d[2], w=[0,1,2].map(i=>a.o[i]-b.o[i]);
+  const da=w[0]*a.d[0]+w[1]*a.d[1]+w[2]*a.d[2], db=w[0]*b.d[0]+w[1]*b.d[1]+w[2]*b.d[2], n=1-d*d;
+  if (n<.03) return {problem:"close"}; // under 10 degrees apart
+  const s=(d*db-da)/n, t=(db-d*da)/n, p=[0,1,2].map(i=>a.o[i]+a.d[i]*s), q=[0,1,2].map(i=>b.o[i]+b.d[i]*t);
+  if (s<=0||t<=0||Math.hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2])>.2) return {problem:"missed"};
+  return {height:(p[1]+q[1])/2};
+}
 export const XP = {target:25, capture:250, round:150, match:300};
 export const xpFor = l => 50*(l-1)*(l+2);
 export const levelFor = xp => { let l=1; while (xp>=xpFor(l+1)) l++; return l; };
@@ -80,19 +96,21 @@ export function reachable(map,step=.2,body=BODY){
   return false;
 }
 /** Small rooms can come out without cover, so try a few layouts. Returns {map} or {problem}; the player's own base is index 0. */
-export function generate(boundary,targets=3,rnd=Math.random){
+export function generate(boundary,targets=3,rnd=Math.random,{covers=true,big=false,bases,clear}={}){
+  coverSize(big);
   let r,best;
   for(let i=0;i<60;i++){
+    if(i===40) coverSize(false); // no room for big pieces, so use ordinary ones
     // Tight rooms: cover first and pieces closer together; a walkable path is still guaranteed.
-    r=layout(boundary,targets,rnd,i<12?WALK:.3,i%2===1);
+    r=layout(boundary,targets,rnd,i<12?WALK:.3,i%2===1,covers,bases,clear);
     if(r.problem) return r;
     const cover=r.map.props.some(p=>KINDS[p.kind].cover),target=r.map.props.some(p=>p.kind===TARGET);
-    if(cover&&target) return r;
+    if((cover||!covers)&&target) return r;
     if(target||!best) best=r;
   }
   return best;
 }
-function layout(boundary,targets,rnd,space,coverFirst){
+function layout(boundary,targets,rnd,space,coverFirst,covers,bases,clear){
   if(boundary.length<3||selfCrossing(boundary)) return {problem:"shape"};
   const A=area(boundary),step=Math.max(.2,Math.sqrt(A/900)),pts=[];
   const xs=boundary.map(p=>p[0]),zs=boundary.map(p=>p[1]);
@@ -100,19 +118,20 @@ function layout(boundary,targets,rnd,space,coverFirst){
   let best=0,a,b; for(let i=0;i<pts.length;i++)for(let j=i+1;j<pts.length;j++){const d=dist(pts[i],pts[j]);if(d>best){best=d;a=pts[i];b=pts[j];}}
   if(best<MIN_BASES) return {problem:"small",longest:best};
   if(rnd()<.5)[a,b]=[b,a];
+  if(bases)[a,b]=bases;
   const map={boundary,bases:[a,b],props:[]}; if(!reachable(map,step)) return {problem:"split"};
   const any=n=>Math.floor(rnd()*n),pick=()=>pts[any(pts.length)],mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],across=Math.atan2(b[0]-a[0],b[1]-a[1]);
-  const add=p=>{ if(!fits(boundary,p)||map.bases.some(h=>propDistance(p,h)<BASE_CLEAR)||map.props.some(o=>gap(p,o)<space)) return false;
+  const add=p=>{ if(!fits(boundary,p)||[...map.bases,...(clear?[clear]:[])].some(h=>propDistance(p,h)<BASE_CLEAR)||map.props.some(o=>gap(p,o)<space)) return false;
     map.props.push(p); if(reachable(map,step)) return true; map.props.pop(); return false; };
   const addTargets=n=>{for(let t=0,k=0;t<150&&k<n;t++)if(add({kind:TARGET,at:pick(),yaw:rnd()*6.28}))k++;};
-  const wanted=Math.min(8,Math.max(1,Math.round(A/5)));
+  const wanted=Math.min(8,Math.max(1,Math.round(A/4)));
   if(!coverFirst) addTargets(1);
   const before=map.props.length;
-  for(let k=0;k<TARGET&&map.props.length===before;k++) add({kind:k,at:mid,yaw:across});
-  for(let t=0;t<150&&map.props.length<wanted;t++){ const p={kind:any(TARGET),at:pick(),yaw:across+(rnd()-.5)*.87};
+  const first=any(TARGET); if(covers) for(let k=0;k<TARGET&&map.props.length===before;k++) add({kind:(first+k)%TARGET,at:mid,yaw:across});
+  if(covers) for(let t=0;t<150&&map.props.length<wanted;t++){ const p={kind:any(TARGET),at:pick(),yaw:across+(rnd()-.5)*.87};
     if(add(p)&&!add({...p,at:[2*mid[0]-p.at[0],2*mid[1]-p.at[1]]})) map.props.pop(); }
   addTargets(coverFirst?targets:targets-1);
-  if(!map.props.some(p=>KINDS[p.kind].cover)) for(let t=0;t<150;t++) if(add({kind:1+t%2,at:pick(),yaw:across+(any(2)?Math.PI/2:0)})) break;
+  if(covers&&!map.props.some(p=>KINDS[p.kind].cover)) for(let t=0;t<150;t++) if(add({kind:1+t%2,at:pick(),yaw:across+(any(2)?Math.PI/2:0)})) break;
   return {map};
 }
 

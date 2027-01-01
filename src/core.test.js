@@ -13,6 +13,16 @@ test("maps: many rooms, always playable",()=>{
  for(const r of rooms)for(let s=1;s<=25;s++){const {map,problem}=c.generate(r,3,seeded(s*77));assert(map,problem);
   assert(c.reachable(map,.08,.22));assert(map.props.some(p=>p.kind===c.TARGET),"target");assert(map.props.some(p=>c.KINDS[p.kind].cover),"cover");
   for(const p of map.props){assert(c.corners(p).every(q=>c.contains(r,q)));for(const b of map.bases)assert(c.propDistance(p,b)>=.75)}}});
+test("big cover: still playable, and really covers",()=>{c.coverSize(true);
+ for(const k of c.KINDS)if(k.cover)assert(k.size[1]>=1.45,k.name);
+ for(const r of [[[0,0],[2.5,0],[2.5,2.5],[0,2.5]],[[0,0],[4,0],[4,3],[0,3]],[[0,0],[8,1],[7,7],[1,6]]])for(let s=1;s<=20;s++){const {map}=c.generate(r,3,seeded(s*91),{big:true});if(r[2][0]>3)for(const k of c.KINDS)assert(!k.cover||k.size[1]>=1.45);assert(c.reachable(map,.08,.22));assert(map.props.some(p=>c.KINDS[p.kind].cover),"cover in "+r[2]);}
+ c.coverSize(false)});
+test("no barriers, kept bases and a clear spot",()=>{const r=[[0,0],[4,0],[4,3],[0,3]],a=c.generate(r,3,seeded(5)).map,o=c.generate(r,3,seeded(9),{covers:false,bases:a.bases}).map;
+ assert(o.props.length&&o.props.every(p=>p.kind===c.TARGET));assert.deepEqual(o.bases,a.bases);
+ for(let s=1;s<20;s++)for(const p of c.generate(r,3,seeded(s*3),{bases:a.bases,clear:[2,1.5]}).map.props)assert(c.propDistance(p,[2,1.5])>=.75)});
+test("floor height from two looks",()=>{const P=[.3,-.5,-1],ray=o=>{const d=P.map((v,i)=>v-o[i]),l=Math.hypot(...d);return{o,d:d.map(v=>v/l)}};
+ assert(Math.abs(c.triangulate(ray([0,1.35,0]),ray([.9,1.3,0])).height+.5)<1e-9);assert.equal(c.triangulate(ray([0,1.35,0]),ray([.05,1.35,0])).problem,"close");
+ const b=ray([.9,1.3,0]);b.d=[0,-.6,.8];assert.equal(c.triangulate(ray([0,1.35,0]),b).problem,"missed")});
 test("bad rooms are refused",()=>{assert.equal(c.generate([[0,0],[1,0],[1,1],[0,1]]).problem,"small");assert.equal(c.generate([[0,0],[3,3],[3,0],[0,3]]).problem,"shape")});
 test("barrier rule",()=>{const b=new c.BarrierRule();assert.equal(b.tick(1,1,.1),"clear");assert.equal(b.tick(.3,.6,.1),"near");assert.equal(b.tick(-.1,.2,.1),"near");assert.equal(b.tick(-.1,-.1,.1),"near");assert.equal(b.tick(-.1,-.1,.1),"out")});
 test("whole match",()=>{const ev=[],m={bases:[[0,0],[4,0]]},g=new c.Solo(m,e=>ev.push(e));

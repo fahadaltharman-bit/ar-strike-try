@@ -3,7 +3,7 @@ import * as THREE from "three";
 import {GLTFLoader} from "three/addons/loaders/GLTFLoader.js";
 import {MeshoptDecoder} from "three/addons/libs/meshopt_decoder.module.js";
 import {RoomEnvironment} from "three/addons/environments/RoomEnvironment.js";
-import {KINDS, BASE_R} from "./core.js";
+import {KINDS, BASE_R, NEST} from "./core.js";
 
 export const TEAM = [0x0a2bad, 0xb81208]; // you, them
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -37,6 +37,17 @@ function glowTexture(spikes) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 
+const painted = (n, f) => { const c = document.createElement("canvas"); c.width = c.height = n; f(c.getContext("2d"), n); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
+const radial = (g, n, stops) => { const r = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2); for (const [a, c] of stops) r.addColorStop(a, c); g.fillStyle = r; g.fillRect(0, 0, n, n); };
+/** The dark line where a heavy thing meets the floor. */
+const contactTexture = () => painted(128, (g, n) => { g.filter = "none"; const d = g.createImageData(n, n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const u = Math.abs(x / n * 2 - 1), v = Math.abs(y / n * 2 - 1), e = Math.hypot(Math.max(0, u - .62), Math.max(0, v - .62)) / .38, a = Math.max(0, 1 - e); d.data[(y * n + x) * 4 + 3] = 205 * a * a; } g.putImageData(d, 0, 0); });
+const holeTexture = () => painted(64, (g, n) => { radial(g, n, [[0, "#000"], [.28, "#0a0908"], [.36, "#8d8981"], [.48, "rgba(60,56,50,.7)"], [1, "rgba(40,36,32,0)"]]); });
+const smokeTexture = () => painted(128, (g, n) => { for (let i = 0; i < 22; i++) { const a = i * 2.4, r = n * .22 * Math.sqrt(i / 22), x = n / 2 + Math.cos(a) * r, y = n / 2 + Math.sin(a) * r, q = g.createRadialGradient(x, y, 0, x, y, n * .24); q.addColorStop(0, "rgba(255,255,255,.2)"); q.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = q; g.fillRect(0, 0, n, n); } });
+/** Half-metre squares that fade out around the player's aim; shows at a glance whether the floor is right. */
+const gridMaterial = () => new THREE.ShaderMaterial({transparent: true, depthWrite: false, uniforms: {c: {value: new THREE.Vector2()}},
+  vertexShader: "varying vec2 p;void main(){p=position.xz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+  fragmentShader: "varying vec2 p;uniform vec2 c;void main(){vec2 g=abs(fract(p*2.-.5)-.5)/fwidth(p*2.);float l=1.-min(min(g.x,g.y),1.);gl_FragColor=vec4(1.,.8,.35,l*.75*smoothstep(1.8,.2,distance(p,c)));}"});
+
 const ringMaterial = color => new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, uniforms: {c: {value: new THREE.Color(color)}},
   vertexShader: "varying vec2 p;void main(){p=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
@@ -60,28 +71,33 @@ export class World {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(1024, 1024);
     this.sun.shadow.bias = -.0006; this.sun.shadow.normalBias = .01; this.sun.shadow.radius = 4;
-    scene.add(this.sun, this.sun.target);
     if (!camera.parent) scene.add(camera);
 
+    // Everything below lives in metres on the real floor; the tracker's own floor may be at another height and scale.
+    const root = this.root = new THREE.Group(); scene.add(root); this.k = 1;
+    root.add(this.sun, this.sun.target);
     // Only the shadow shows on the real floor.
     this.floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.ShadowMaterial({opacity: .42, depthWrite: false}));
     this.floor.position.y = .002; this.floor.receiveShadow = true;
-    scene.add(this.floor);
+    root.add(this.floor);
+    this.grid = new THREE.Mesh(new THREE.PlaneGeometry(12, 12).rotateX(-Math.PI / 2), gridMaterial()); this.grid.position.y = .003; this.grid.visible = false; root.add(this.grid);
 
-    this.map = new THREE.Group(); scene.add(this.map);
-    this.marks = new THREE.Group(); scene.add(this.marks);
+    this.map = new THREE.Group(); root.add(this.map);
+    this.marks = new THREE.Group(); root.add(this.marks);
     this.reticle = new THREE.Mesh(new THREE.RingGeometry(.07, .09, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({color: 0xffc040, toneMapped: false}));
-    this.reticle.position.y = .006; this.reticle.visible = false; scene.add(this.reticle);
+    this.reticle.position.y = .006; this.reticle.visible = false; root.add(this.reticle);
+    this.pin = new THREE.Mesh(new THREE.RingGeometry(.02, .05, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({color: 0x59d16b, toneMapped: false})); this.pin.visible = false; root.add(this.pin);
 
     const add = (t, s) => { const m = new THREE.Sprite(new THREE.SpriteMaterial({map: t, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true})); m.scale.setScalar(s); m.visible = false; return m; };
-    this.sparks = Array.from({length: 6}, () => { const s = add(glowTexture(false), .16); s.userData.t = 0; scene.add(s); return s; });
+    this.sparks = Array.from({length: 6}, () => { const s = add(glowTexture(false), .16); s.userData.t = 0; root.add(s); return s; });
     this.tracers = Array.from({length: 4}, () => {
       const m = new THREE.Mesh(new THREE.CylinderGeometry(.003, .003, 1, 5).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({color: 0xffd78a, transparent: true, opacity: .8, blending: THREE.AdditiveBlending, depthWrite: false}));
-      m.visible = false; m.userData.t = 0; scene.add(m); return m;
+      m.visible = false; m.userData.t = 0; root.add(m); return m;
     });
     this.flash = add(glowTexture(true), .24);
     this.glow = new THREE.PointLight(0xffbf66, 0, 3);
     this.barrels = [];
+    this.effects();
     this.buildGuns();
   }
 
@@ -97,7 +113,7 @@ export class World {
       turn.add(model); root.add(turn); root.visible = false; this.camera.add(root);
       const d = m.clone().sub(g);
       const slide = model.children.find(c => /slide/.test(c.name));
-      return {root, hip, aim, muzzle: V(d.z, d.y, -d.x - .03), slide, rest: slide?.position.x, kick: 0, raise: 1, aiming: 0, flash: 0};
+      return {root, hip, aim, muzzle: V(d.z, d.y, -d.x - .03), slide, rest: slide?.position.x, bolt: model.children.find(c => /bolt_a/.test(c.name)), cycle: 9, kick: 0, raise: 1, aiming: 0, flash: 0};
     };
     const hip = V(.1, -.15, -.38), aim = V(0, -.108, -.34);
     this.guns = [
@@ -111,15 +127,16 @@ export class World {
   showGun(i) {
     this.guns.forEach((g, k) => { g.root.visible = k === i; });
     this.gun = this.guns[i];
-    if (this.gun) { this.gun.raise = 1; this.gun.kick = this.gun.flash = 0; this.gun.root.add(this.flash, this.glow); this.flash.position.copy(this.gun.muzzle); this.glow.position.copy(this.gun.muzzle); }
+    if (this.gun) { this.gun.raise = 1; this.gun.kick = this.gun.flash = 0; this.gun.cycle = 9; this.gun.root.add(this.flash, this.glow); this.flash.position.copy(this.gun.muzzle); this.glow.position.copy(this.gun.muzzle); }
   }
 
   fire(recoil) {
-    const g = this.gun; g.kick = Math.min(g.kick + recoil, 2.5); g.flash = .045;
+    const g = this.gun; g.kick = Math.min(g.kick + recoil, 2.5); g.flash = .045; g.cycle = 0;
     this.flash.material.rotation = Math.random() * 6.28;
   }
 
-  muzzleWorld() { return this.gun.root.localToWorld(this.gun.muzzle.clone()); }
+  /** Muzzle in floor metres. */
+  muzzle() { return this.root.worldToLocal(this.gun.root.localToWorld(this.gun.muzzle.clone())); }
 
   animateGun(dt, time, aimHeld, reload, lowered) {
     const g = this.gun; if (!g) return;
@@ -142,12 +159,28 @@ export class World {
     g.root.position.z += g.kick * .022;
     const D = Math.PI / 180;
     g.root.rotation.set((g.kick * 3.5 - dip * 28 - g.raise * 35 - this.sway.y * .5 * loose) * D, this.sway.x * .6 * loose * D, -dip * 22 * D);
-    if (g.slide) g.slide.position.x = g.rest - Math.min(1, Math.max(0, g.flash + .03) / .05) * (g.kick > .05 ? .03 : 0);
+    // Slide: flicks back with a shot, and is racked by hand at the end of a reload.
+    const pulse = (t, a, b) => t > a && t < b ? Math.sin((t - a) / (b - a) * Math.PI) : 0;
+    if (g.slide) g.slide.position.x = g.rest - .032 * Math.max(g.cycle < .09 ? 1 - g.cycle / .09 : 0, pulse(reload, .76, .9), g.raise > 0 && !lowered ? pulse(1 - g.raise, .35, .95) : 0);
+    // Bolt: lifted, pulled back and pushed home after every rifle shot and at the end of a reload.
+    g.cycle += dt;
+    if (g.bolt) {
+      g.boltRest ??= g.bolt.position.x;
+      const open = Math.max(pulse(g.cycle, .3, .85), pulse(reload, .74, .95));
+      g.bolt.position.x = g.boltRest - .075 * open; g.bolt.rotation.x = -Math.min(1, open * 4) * .9;
+      g.root.rotation.z += .1 * open; g.root.position.y -= .012 * open;
+    }
   }
 
   // ---- map ----
+  /** Phone position in floor metres. */
+  eye() { return this.root.worldToLocal(this.camera.getWorldPosition(V(0, 0, 0))); }
+  /** height: real floor in the tracker's space. k: tracker units per real metre. */
+  setFloor(height, k) { this.k = k; this.root.position.y = height; this.root.scale.setScalar(k); this.root.updateMatrixWorld(true); }
+  nudge(d) { this.root.position.y += d; this.root.updateMatrixWorld(true); }
+
   floorPoint() {
-    const o = this.camera.getWorldPosition(V(0, 0, 0)), d = this.camera.getWorldDirection(V(0, 0, 0));
+    const o = this.eye(), d = this.camera.getWorldDirection(V(0, 0, 0));
     if (d.y > -.12) return null;
     const t = -o.y / d.y; return t > 8 ? null : [o.x + d.x * t, o.z + d.z * t];
   }
@@ -171,10 +204,17 @@ export class World {
     for (const p of map.props) {
       const g = new THREE.Group(), m = models[KINDS[p.kind].name].clone(true);
       const box = new THREE.Box3().setFromObject(m), c = box.getCenter(V(0, 0, 0));
-      m.position.set(-c.x, -box.min.y, -c.z);
-      m.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
-      g.add(m); g.position.set(p.at[0], 0, p.at[1]); g.rotation.y = p.yaw; this.map.add(g);
-      if (!KINDS[p.kind].cover) this.barrels.push({prop: p, group: g, model: m, rest: m.position.x, health: 100, back: 0, shake: 0});
+      const {scale: s, stack, size} = KINDS[p.kind], h = (box.max.y - box.min.y) * s;
+      m.position.set(-c.x * s, -box.min.y * s, -c.z * s); m.scale.multiplyScalar(s);
+      for (let i = 0; i < stack; i++) {
+        // Crates are never stacked perfectly straight.
+        const one = i ? m.clone(true) : m, turn = new THREE.Group(); turn.add(one); turn.position.y = i * h * NEST; if (i) turn.rotation.y = Math.sin(i * 7.3 + p.at[0] * 9) * .035; g.add(turn);
+      }
+      g.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
+      const dark = new THREE.Mesh(this.blobGeo ||= new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), this.blobMat ||= new THREE.MeshBasicMaterial({map: contactTexture(), transparent: true, depthWrite: false, toneMapped: false}));
+      dark.position.y = .0035; dark.scale.set(size[0] * 1.5, 1, size[2] * 1.5 + .12); dark.renderOrder = -1; g.add(dark);
+      g.userData.prop = p; g.position.set(p.at[0], 0, p.at[1]); g.rotation.y = p.yaw; this.map.add(g);
+      if (!KINDS[p.kind].cover) this.barrels.push({prop: p, group: g, model: g.children[0], health: 100, back: 0, tilt: 0, spin: 0, dir: V(1, 0, 0)});
     }
     this.flags = map.bases.map((b, i) => {
       const ring = new THREE.Mesh(new THREE.PlaneGeometry(BASE_R * 2, BASE_R * 2).rotateX(-Math.PI / 2), ringMaterial(TEAM[i]));
@@ -184,12 +224,12 @@ export class World {
     const r = Math.max(2, ...map.boundary.map(p => Math.hypot(p[0] - map.bases[0][0], p[1] - map.bases[0][1])));
     const mid = [(map.bases[0][0] + map.bases[1][0]) / 2, (map.bases[0][1] + map.bases[1][1]) / 2];
     this.sun.target.position.set(mid[0], 0, mid[1]); this.sun.position.set(mid[0] + 1.6, 5, mid[1] + 1.1);
-    const s = this.sun.shadow.camera; s.left = s.bottom = -r; s.right = s.top = r; s.near = 1; s.far = 9; s.updateProjectionMatrix();
+    const s = this.sun.shadow.camera, e = r * this.k; s.left = s.bottom = -e; s.right = s.top = e; s.near = .5 * this.k; s.far = 9 * this.k; s.updateProjectionMatrix();
   }
 
   clearMap() {
     this.map.traverse(o => { if (o.userData.own) o.geometry.dispose(); });
-    this.map.clear(); this.barrels = []; this.flags = null;
+    this.map.clear(); this.barrels = []; this.flags = null; for (const h of this.holes) h.removeFromParent();
   }
 
   makeFlag(color) {
@@ -218,7 +258,7 @@ export class World {
   /** A carried flag rides at the player's left, out of the sights. */
   carry(on, home) {
     const f = this.flags[1];
-    if (on && f.parent !== this.camera) { this.camera.add(f); f.position.set(-.5, -1.5, -1.5); f.rotation.set(-.1, Math.PI, .1); f.scale.setScalar(.85); }
+    if (on && f.parent !== this.camera) { this.camera.add(f); f.position.set(-.42, -1.42, -1.5); f.rotation.set(-.1, Math.PI, .1); f.scale.setScalar(.7); }
     else if (!on && f.parent === this.camera) { this.map.add(f); f.position.set(home[0], 0, home[1]); f.rotation.set(0, 0, 0); f.scale.setScalar(1); }
   }
 
@@ -230,12 +270,55 @@ export class World {
   }
   spark(at, size) { const s = this.sparks.find(x => x.userData.t <= 0) || this.sparks[0]; s.position.copy(at); s.scale.setScalar(size); s.userData.t = s.userData.life = size > .3 ? .3 : .12; s.visible = true; }
 
+  effects() {
+    const chip = new THREE.InstancedMesh(new THREE.CylinderGeometry(.5, .32, .1, 5).scale(1, 1, .62), new THREE.MeshStandardMaterial({roughness: .65, metalness: .2, flatShading: true}), 90);
+    chip.frustumCulled = false; chip.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.root.add(chip); this.chips = chip;
+    this.bits = Array.from({length: 90}, (_, i) => { chip.setColorAt(i, new THREE.Color(1, 1, 1)); chip.setMatrixAt(i, new THREE.Matrix4().makeScale(0, 0, 0)); return {t: 0, p: V(0, 0, 0), v: V(0, 0, 0), s: 0}; }); this.nextBit = 0;
+    const hole = new THREE.MeshBasicMaterial({map: holeTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4});
+    this.holes = Array.from({length: 50}, () => new THREE.Mesh(new THREE.PlaneGeometry(.05, .05), hole)); this.nextHole = 0;
+    const smoke = smokeTexture();
+    this.puffs = Array.from({length: 14}, () => { const s = new THREE.Sprite(new THREE.SpriteMaterial({map: smoke, transparent: true, depthWrite: false})); s.visible = false; s.userData.t = 0; this.root.add(s); return s; }); this.nextPuff = 0;
+  }
+  burst(at, normal, n, color, speed, size, life = .6) {
+    for (let i = 0; i < n; i++) {
+      const k = this.nextBit = (this.nextBit + 1) % 90, b = this.bits[k]; b.t = life * (.6 + Math.random() * .7); b.s = size * (.5 + Math.random()); b.p.copy(at);
+      b.v.set(Math.random() - .5, Math.random() * .8, Math.random() - .5).multiplyScalar(1.5).add(normal).multiplyScalar(speed * (.4 + Math.random() * .8)); this.chips.setColorAt(k, new THREE.Color(color));
+    }
+    this.chips.instanceColor.needsUpdate = true;
+  }
+  puff(at, color, size, life, rise = .2) { const s = this.puffs[this.nextPuff = (this.nextPuff + 1) % 14]; s.position.copy(at); s.material.color.set(color); s.material.rotation = Math.random() * 6; Object.assign(s.userData, {t: life, life, size, rise}); s.visible = true; }
+
+  /** Exact point on the model, not just its box. Null when the shot slips past it. */
+  strike(prop, origin, dir) {
+    const g = this.map.children.find(x => x.userData.prop === prop); if (!g) return null;
+    const a = this.root.localToWorld(origin.clone()), ray = this.ray ||= new THREE.Raycaster(); ray.set(a, dir); ray.near = 0; ray.far = 30 * this.k;
+    const h = ray.intersectObjects(g.children.slice(0, KINDS[prop.kind].stack), true).find(x => x.face); if (!h) return null;
+    const n = h.face.normal.clone().transformDirection(h.object.matrixWorld); if (n.dot(dir) > 0) n.negate();
+    return {point: this.root.worldToLocal(h.point.clone()), normal: n, world: h.point, group: g};
+  }
+  /** What a bullet does to the thing it meets. */
+  impact(hit, kind) {
+    const name = kind === null ? "floor" : KINDS[kind].name, away = hit.normal;
+    if (name === "barrier" || name === "floor") { this.burst(hit.point, away, name === "floor" ? 5 : 10, 0xb5b0a5, 1.3, .014); this.puff(hit.point, 0xc9c4b8, .22, .55); }
+    else if (name === "crate") this.burst(hit.point, away, 10, 0xa98556, 1.4, .016);
+    else { this.burst(hit.point, away, 9, 0xffb13d, 2.6, .007, .35); this.spark(hit.point, .22); }
+    if (!hit.group) return;
+    const d = this.holes[this.nextHole = (this.nextHole + 1) % this.holes.length]; d.removeFromParent();
+    const to = (KINDS[kind].cover ? hit.group : this.barrels.find(b => b.group === hit.group).model); to.updateMatrixWorld(true);
+    to.add(d); d.position.copy(to.worldToLocal(hit.world.clone().addScaledVector(away, .002 * this.k)));
+    const q = to.getWorldQuaternion(new THREE.Quaternion()).invert(); d.quaternion.setFromUnitVectors(V(0, 0, 1), away.clone().applyQuaternion(q)); d.rotateZ(Math.random() * 6);
+  }
+
   /** Returns true when this hit destroyed the barrel. */
-  hitBarrel(prop, damage) {
+  hitBarrel(prop, damage, dir) {
     const b = this.barrels.find(x => x.prop === prop); if (!b || b.back > 0) return false;
-    b.health -= damage; b.shake = 1;
+    b.health -= damage; b.spin += Math.min(6, 2.2 + damage * .05); b.dir.set(dir.x, 0, dir.z).applyAxisAngle(V(0, 1, 0), -prop.yaw).normalize();
     if (b.health > 0) return false;
-    b.back = 4; b.group.visible = false; this.spark(b.group.position.clone().setY(.5), 1.3); return true;
+    b.back = 4; b.group.visible = false; const at = b.group.position.clone().setY(.5);
+    this.spark(at, 2.2); this.burst(at, V(0, .8, 0), 30, 0x6b0d08, 3, .06, 1.1); this.burst(at, V(0, .6, 0), 16, 0xffa53a, 4, .01, .7);
+    for (let i = 0; i < 6; i++) this.puff(at.clone().add(V(Math.random() - .5, Math.random() - .3, Math.random() - .5).multiplyScalar(.5)), i < 2 ? 0x8a5a33 : 0x3a3836, .9, 1.3 + Math.random() * .6, .6);
+    for (const h of this.holes) if (h.parent === b.model) h.removeFromParent();
+    return true;
   }
   standing(prop) { const b = this.barrels.find(x => x.prop === prop); return !b || b.back <= 0; }
 
@@ -244,8 +327,19 @@ export class World {
     for (const t of this.tracers) if (t.userData.t > 0 && (t.userData.t -= dt) <= 0) t.visible = false;
     for (const b of this.barrels) {
       if (b.back > 0 && (b.back -= dt) <= 0) { b.health = 100; b.group.visible = true; }
-      b.shake = Math.max(0, b.shake - dt * 5); b.model.position.x = b.rest + Math.sin(time * 70) * .012 * b.shake;
+      // A struck barrel rocks away from the shot and settles.
+      b.spin += (-b.tilt * 160 - b.spin * 7) * dt; b.tilt += b.spin * dt; if (Math.abs(b.tilt) > .22) { b.tilt = Math.sign(b.tilt) * .22; b.spin *= -.3; }
+      const lean = Math.abs(b.tilt); b.model.rotation.set(b.dir.z * b.tilt, 0, -b.dir.x * b.tilt); b.model.position.y = lean * .25;
+      if (b.health < 50 && b.back <= 0 && Math.random() < dt * 5) this.puff(b.group.position.clone().setY(.9), 0x45423f, .3, 1.1, .5);
     }
+    const m = this.mat4 ||= new THREE.Matrix4(), q = this.q4 ||= new THREE.Quaternion(), e = this.e3 ||= new THREE.Euler(), sc = this.s3 ||= V(0, 0, 0); let moved = false;
+    this.bits.forEach((b, i) => {
+      if (b.t <= 0) return; moved = true; b.t -= dt; b.v.y -= 9.8 * dt; b.p.addScaledVector(b.v, dt);
+      if (b.p.y < .01) { b.p.y = .01; b.v.set(b.v.x * .5, -b.v.y * .3, b.v.z * .5); }
+      sc.setScalar(b.t > 0 ? b.s * Math.min(1, b.t * 5) : 0); q.setFromEuler(e.set(b.t * 13 + i, b.t * 9, i)); this.chips.setMatrixAt(i, m.compose(b.p, q, sc));
+    });
+    if (moved) this.chips.instanceMatrix.needsUpdate = true;
+    for (const s of this.puffs) if (s.userData.t > 0) { const u = s.userData; u.t -= dt; const a = 1 - u.t / u.life; s.position.y += u.rise * dt; s.scale.setScalar(u.size * (.4 + a)); s.material.opacity = .65 * (1 - a) * Math.min(1, a * 8); if (u.t <= 0) s.visible = false; }
     this.wave(time);
   }
 

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import {WEAPONS, KINDS, TARGET, XP, xpFor, levelFor, Gun, generate, propDistance, rayProp, contains, edgeDistance, area, BarrierRule, Solo} from "./core.js";
+import {WEAPONS, KINDS, TARGET, XP, xpFor, levelFor, Gun, generate, triangulate, propDistance, rayProp, contains, edgeDistance, area, BarrierRule, Solo} from "./core.js";
 import {World, loadAssets} from "./world.js";
 import * as sound from "./sound.js";
 
@@ -7,14 +7,17 @@ const $ = id => document.getElementById(id), SIM = new URLSearchParams(location.
 const EYE = 1.35; // how high a standing person holds the phone; sets the scale of the room
 let world, state = "menu", ready = false, running = false, tracking = "wait", trackLost = 0, time = 0;
 let tilted = 0, nudged = false, tiltShown = false;
+let step = "corners", look1 = null, lookMiss = 0;
 let corners = [], map, match, rule, guns, current = 0, outside = false, near = "clear", stats;
 const hold = {fire: false, aim: false};
 const store = {get xp() { try { return +localStorage.xp || 0; } catch { return 0; } }, set xp(v) { try { localStorage.xp = v; } catch { /* private tab */ } }};
 let xp = store.xp;
+const coverStore = {get v() { try { return localStorage.cover || "big"; } catch { return "big"; } }, set v(x) { try { localStorage.cover = x; } catch { /* private tab */ } }};
+let cover = coverStore.v; // "big" | "normal" | "off"
 
 function go(s) {
   state = s; document.body.className = "s-" + s; hold.fire = hold.aim = false; $("aim").classList.remove("on");
-  if (world) { world.reticle.visible = false; world.marks.visible = s === "mark"; }
+  if (world) { world.reticle.visible = world.grid.visible = world.pin.visible = false; world.marks.visible = s === "mark"; }
   setAlert(""); clearToast();
 }
 let toastFor = 0;
@@ -30,26 +33,56 @@ function fail(title, text) { $("errTitle").textContent = title; $("errText").tex
 // ---- marking the free floor ----
 function startMark() {
   corners = []; map = match = null; world.clearMap(); world.showGun(-1); world.carry && (world.gun = null);
+  // First the height of the real floor: without it things float and come out the wrong size.
+  world.setFloor(0, 1); step = "floor1"; look1 = null; lookMiss = 0;
   go("mark"); refreshMark();
+}
+function look() {
+  const d = world.camera.getWorldDirection(new THREE.Vector3()), o = world.camera.getWorldPosition(new THREE.Vector3());
+  if (d.y > -.25) return toast("وجّه الجوال للأرض أكثر");
+  const now = {o: o.toArray(), d: d.toArray()};
+  sound.play("mark");
+  if (step === "floor1") { look1 = now; step = "floor2"; return refreshMark(); }
+  const r = triangulate(look1, now), eye = (look1.o[1] + now.o[1]) / 2, k = (eye - r.height) / EYE;
+  if (r.problem === "close") return toast("قريب من مكانك الأول. امش خطوة زيادة للجنب", 3);
+  if (r.problem || !(k > .45 && k < 2.6)) {
+    step = "floor1"; refreshMark();
+    return toast(++lookMiss > 1 ? "ما ضبطت. اختر علامة أوضح، أو اضغط «تخطّ»" : "ما ضبطت. وجّه النقطة على نفس العلامة بالضبط مرتين", 3.5);
+  }
+  world.setFloor(r.height, k); step = "corners"; refreshMark(); toast("انضبطت الأرض. شوف الشبكة لاصقة فيها", 3);
 }
 function refreshMark() {
   const n = corners.length;
-  $("undo").disabled = !n; $("done").disabled = n < 3;
+  const floor = step !== "corners";
+  $("undo").textContent = floor ? "تخطّ" : "تراجع"; $("corner").textContent = floor ? "هذي العلامة" : "حط زاوية"; $("done").hidden = floor; $("dot").hidden = !floor;
+  $("undo").disabled = floor ? tracking === "wait" : !n; $("done").disabled = n < 3;
   $("corner").disabled = tracking === "wait";
   $("markText").textContent = tiltShown ? "الجوال مايل: امسكه بالطول، أو فك قفل الدوران إذا تبي تلعب بالعرض." : tracking === "wait" ? "وقف، وامسك الجوال عند صدرك، ووجّهه للأرض، وحرّكه بشويش يمين ويسار."
+    : step === "floor1" ? "نثبّت الأرض: وجّه النقطة على علامة واضحة في الأرض (طرف سجادة أو بلاطة)، واضغط «هذي العلامة»."
+    : step === "floor2" ? "امش خطوة أو خطوتين للجنب، ووجّه النقطة على نفس العلامة بالضبط، واضغط مرة ثانية."
     : n === 0 ? "وجّه الدائرة على زاوية من المساحة الفاضية، واضغط «حط زاوية»."
     : n < 3 ? `امش للزاوية اللي بعدها (${n} من 3 على الأقل). خلّ الخط بعيد عن الجدار والأثاث.`
     : `${area(corners).toFixed(1)} متر مربع. حط زوايا زيادة، أو اضغط «ابنِ الساحة».`;
 }
 function addCorner() {
+  if (step !== "corners") return look();
   const p = world.floorPoint(); if (!p) return toast("وجّه الجوال للأرض أكثر");
   if (corners.some(c => Math.hypot(c[0] - p[0], c[1] - p[1]) < .4)) return toast("ابعد عن الزاوية السابقة");
   corners.push(p); sound.play("mark"); refreshMark();
 }
 function buildMap() {
-  const r = generate(corners);
+  const r = generate(corners, 3, Math.random, {covers: cover !== "off", big: cover === "big"});
   if (r.problem) return toast(r.problem === "small" ? `المساحة صغيرة: أطول مسافة ${r.longest.toFixed(1)} متر، ونحتاج مترين` : r.problem === "shape" ? "الخطوط متقاطعة. تراجع وامش على الزوايا بالترتيب" : "المساحة مقطوعة من النص. وسّعها", 3.5);
   map = r.map; world.build(map); startMatch();
+}
+
+function setCover(v) {
+  cover = coverStore.v = v; for (const b of document.querySelectorAll("[data-cover]")) b.setAttribute("aria-pressed", b.dataset.cover === v);
+  if (!match) return;
+  // Mid-match: same bases, new pieces, never on top of the player.
+  world.carry(false, map.bases[1]); const held = match.flag.state === "carried";
+  const r = generate(map.boundary, 3, Math.random, {covers: v !== "off", big: v === "big", bases: map.bases, clear: body()}); if (r.problem) return;
+  map = match.map = r.map; world.build(map); if (held) world.carry(true); rule = new BarrierRule();
 }
 
 // ---- match ----
@@ -60,9 +93,9 @@ function startMatch() {
   toast("روح لقاعدتك الزرقاء", 3);
 }
 const unlocked = i => $("all").checked || levelFor(xp) >= WEAPONS[i].level;
-function pickGun(i) { current = i; guns[i].left = 0; world.showGun(i); hud(); }
+function pickGun(i) { sound.cancel(); current = i; guns[i].left = 0; world.showGun(i); hud(); }
 function swap() {
-  for (let k = 1; k < 4; k++) { const i = (current + k) % 3; if (unlocked(i)) { if (i === current) break; sound.play("empty"); return pickGun(i); } }
+  for (let k = 1; k < 4; k++) { const i = (current + k) % 3; if (unlocked(i)) { if (i === current) break; pickGun(i); sound.play("rack", .7); return; } }
   const w = WEAPONS.find((_, i) => !unlocked(i)); if (w) toast(`${w.name} يفتح عند مستوى ${w.level}`);
 }
 function gain(n) {
@@ -76,7 +109,7 @@ function onMatch(e) {
   if (e === "go") { sound.play("go"); toast("ابدأ! خذ العلم الأحمر", 2); }
   if (e === "taken") { sound.play("taken"); world.carry(true); toast("العلم معك. ارجع لقاعدتك الزرقاء", 2.5); }
   if (e === "capture") { sound.play("capture"); world.carry(false, map.bases[1]); gain(XP.capture); toast(`نقطة! ${m.score} من 3`, 2); }
-  if (e === "dead") { clearToast(); sound.play("dead"); navigator.vibrate?.(300); world.carry(false, map.bases[1]); }
+  if (e === "dead") { clearToast(); sound.cancel(); sound.play("dead"); navigator.vibrate?.(300); world.carry(false, map.bases[1]); }
   if (e === "back") { sound.play("go"); guns.forEach(g => g.refill()); rule = new BarrierRule(); toast("رجعت للعب", 1.5); }
   if (e === "round") { world.carry(false, map.bases[1]); guns.forEach(g => g.refill()); toast(`الجولة ${m.round}`, 2); }
   if (e === "end" || e === "over") {
@@ -94,25 +127,40 @@ const tmp = {p: new THREE.Vector3(), d: new THREE.Vector3(), u: new THREE.Vector
 /** The phone is held in front, so the body stands a little behind it. */
 function body() {
   const {p, d, u} = tmp; world.camera.getWorldPosition(p); world.camera.getWorldDirection(d);
-  let x = d.x, z = d.z;
+  world.root.worldToLocal(p); let x = d.x, z = d.z;
   if (x * x + z * z < .04) { u.set(0, 1, 0).applyQuaternion(world.camera.quaternion); const s = d.y < 0 ? 1 : -1; x = u.x * s; z = u.z * s; }
   const l = Math.hypot(x, z) || 1; return [p.x - x / l * .35, p.z - z / l * .35];
 }
 
 function shoot() {
   const w = WEAPONS[current], cam = world.camera, spread = (hold.aim ? w.aim : w.hip) * Math.PI / 180;
-  const o = cam.getWorldPosition(new THREE.Vector3()), r = Math.sqrt(Math.random()) * Math.tan(spread), a = Math.random() * 6.283;
+  const o = world.eye(), r = Math.sqrt(Math.random()) * Math.tan(spread), a = Math.random() * 6.283;
   const d = new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, -1).normalize().applyQuaternion(cam.quaternion);
-  let reach = d.y < 0 ? -o.y / d.y : 20, hit = null; reach = Math.min(reach, 20); const solid = reach < 20;
-  for (const p of map.props) { if (!world.standing(p)) continue; const t = rayProp(p, o.toArray(), d.toArray()); if (t < reach) { reach = t; hit = p; } }
-  world.fire(w.recoil); sound.play("shot" + current); stats.shots++;
+  let reach = d.y < 0 ? -o.y / d.y : 20, hit = null, where = null; reach = Math.min(reach, 20); const ground = reach < 20;
+  // Boxes first because they are cheap, then the real shape of whatever they touch.
+  const near = map.props.filter(p => world.standing(p)).map(p => [rayProp(p, o.toArray(), d.toArray()), p]).filter(x => x[0] < reach).sort((a, b) => a[0] - b[0]);
+  for (const [, p] of near) { const s = world.strike(p, o, d); if (!s) continue; const t = s.point.distanceTo(o); if (t < reach) { reach = t; hit = p; where = s; } }
+  world.fire(w.recoil); sound.play("shot" + current); stats.shots++; if (w.name === "LONGSHOT") sound.play("bolt", .8, .3);
   cam.updateMatrixWorld();
-  world.shotEffect(world.muzzleWorld(), o.clone().addScaledVector(d, reach), hit || solid);
-  if (hit?.kind !== TARGET) return;
-  stats.hits++; sound.play("hit", .5); $("hitmark").classList.remove("on"); void $("hitmark").offsetWidth; $("hitmark").classList.add("on");
-  if (world.hitBarrel(hit, w.damage)) { sound.play("boom", .6); match.targets++; gain(XP.target); }
+  const end = o.clone().addScaledVector(d, reach); world.shotEffect(world.muzzle(), end, false);
+  if (!hit) { if (ground) { world.impact({point: end, normal: new THREE.Vector3(0, 1, 0)}, null); sound.play("onStone", .35, reach * .01); } return; }
+  world.impact(where, hit.kind); sound.play({barrier: "onStone", crate: "onWood"}[KINDS[hit.kind].name] || "onMetal", .75, .02 + reach * .01);
+  if (hit.kind !== TARGET) return;
+  stats.hits++; const dead = world.hitBarrel(hit, w.damage, d);
+  mark(dead, dead ? `+${XP.target} XP` : String(w.damage)); sound.play(dead ? "kill" : "hit", .5);
+  if (dead) { sound.play("boom", 1, .03); match.targets++; gain(XP.target); }
+}
+/** Crossed lines on the sight and a number that floats up from it. */
+function mark(dead, text) {
+  const h = $("hitmark"); h.className = "hitmark" + (dead ? " dead" : ""); void h.offsetWidth; h.classList.add("on");
+  const n = document.createElement("b"); n.className = "num" + (dead ? " dead" : ""); n.textContent = text; n.style.left = 50 + (Math.random() * 8 - 1) + "%"; $("hud").append(n); setTimeout(() => n.remove(), 800);
 }
 
+/** Magazine out, magazine in, then the slide or bolt: in step with the animation. */
+function reloadSound() {
+  const t = WEAPONS[current].reload; sound.cancel();
+  sound.play("magOut", .9, t * .08); sound.play("magIn", .9, t * .48); sound.play(current === 2 ? "bolt" : "rack", .9, t * .76);
+}
 function hud() {
   if (!match) return;
   const g = guns[current], l = levelFor(xp), set = (id, t) => { const e = $(id); if (e.textContent !== t) e.textContent = t; };
@@ -126,9 +174,10 @@ function hud() {
 }
 
 function play(dt) {
-  const at = body(), cam = tmp.p, phone = [cam.x, cam.z], active = match.phase === "play";
+  const at = body(), eye = world.eye(), phone = [eye.x, eye.z], active = match.phase === "play";
   // Poor tracking must never eliminate anyone.
   if (tracking === "lost") { trackLost += dt; if (trackLost > .6) setAlert("near", "ضاع التتبع. وقف ووجّه الجوال للأرض بشويش"); world.animateGun(dt, time, false, 0, true); return; }
+  if (trackLost) setAlert("");
   trackLost = 0;
   const before = Math.ceil(match.time), phase = match.phase; match.tick(dt, at);
   if (state !== "play") return;
@@ -145,9 +194,9 @@ function play(dt) {
   else setAlert("");
   if (out && !outside) sound.play("near", .6); outside = out;
 
-  const g = guns[current], can = match.alive && phase !== "break", dry = g.ammo === 0 && !g.reloading, r = g.reloading;
+  const g = guns[current], can = match.alive && phase !== "break", r = g.reloading;
   if (can && g.tick(hold.fire, dt)) shoot();
-  if (!r && g.reloading) sound.play(dry ? "reload" : "reload", .7);
+  if (!r && g.reloading) reloadSound();
   world.animateGun(dt, time, hold.aim, g.progress, !can);
   hud();
 }
@@ -161,8 +210,8 @@ function frame(dt) {
     const side = tracking === "ok" && Math.abs(world.camera.matrixWorld.elements[1]) > .7; tilted = side ? tilted + dt : 0;
     if (tilted > 1 && !nudged) { nudged = true; dispatchEvent(new Event("orientationchange")); if (!corners.length) window.XR8?.XrController.recenter(); }
     if ((tilted > 2.5) !== tiltShown) { tiltShown = !tiltShown; refreshMark(); }
-    const p = tracking === "ok" && world.floorPoint(); world.reticle.visible = !!p;
-    if (p) world.reticle.position.set(p[0], .006, p[1]);
+    const p = tracking === "ok" && world.floorPoint(), on = step === "corners"; world.reticle.visible = world.grid.visible = !!p && on;
+    if (p) { world.reticle.position.set(p[0], .006, p[1]); world.grid.material.uniforms.c.value.set(p[0], p[1]); }
     world.drawMarks(corners, p);
   }
   if (state === "play") play(dt);
@@ -223,19 +272,20 @@ function runSim() {
   const size = () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.fov = innerWidth > innerHeight ? 45 : 65; camera.updateProjectionMatrix(); }; size(); addEventListener("resize", size);
   const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d"); g.fillStyle = "#8d7a63"; g.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(${Math.random() < .5 ? "40,30,20" : "200,180,150"},.12)`; g.fillRect(Math.random() * 256, Math.random() * 256, 40, 2); } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(5, 5);
-  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({map: t, toneMapped: false})));
-  const walls = new THREE.Mesh(new THREE.BoxGeometry(10, 2.8, 10), new THREE.MeshBasicMaterial({color: 0xb9b6ad, side: THREE.BackSide, toneMapped: false})); walls.position.y = 1.39; scene.add(walls);
+  const off = +new URLSearchParams(location.search).get("off") || 0, room = new THREE.Group(); room.position.y = off; scene.add(room);
+  room.add(new THREE.Mesh(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({map: t, toneMapped: false})));
+  const walls = new THREE.Mesh(new THREE.BoxGeometry(10, 2.8, 10), new THREE.MeshBasicMaterial({color: 0xb9b6ad, side: THREE.BackSide, toneMapped: false})); walls.position.y = 1.39; room.add(walls);
   world = new World(scene, camera, renderer); tracking = "ok"; running = true; startMark();
   const keys = {}; addEventListener("keydown", e => keys[e.code] = 1); addEventListener("keyup", e => keys[e.code] = 0);
   addEventListener("pointermove", e => { if (e.buttons && e.target === canvas || e.buttons && e.target.classList.contains("screen")) { camera.rotation.y -= e.movementX * .004; camera.rotation.x = Math.max(-1.5, Math.min(1.5, camera.rotation.x - e.movementY * .004)); } });
-  const step = dt => {
+  const advance = dt => {
     const f = (keys.KeyW || 0) - (keys.KeyS || 0), s = (keys.KeyD || 0) - (keys.KeyA || 0), y = camera.rotation.y;
     camera.position.x += (-Math.sin(y) * f + Math.cos(y) * s) * dt * 1.4; camera.position.z += (-Math.cos(y) * f - Math.sin(y) * s) * dt * 1.4;
     camera.updateMatrixWorld(); frame(dt); renderer.render(scene, camera);
   };
   let last = performance.now(), auto = true;
-  renderer.setAnimationLoop(() => { const n = performance.now(); if (auto) step((n - last) / 1000); last = n; });
-  window.sim = {step, camera, hold, world, get auto() { return auto; }, set auto(v) { auto = v; }, get s() { return {state, map, match, guns, current, xp, near, corners, tracking}; }, set tracking(v) { tracking = v; }, renderer};
+  renderer.setAnimationLoop(() => { const n = performance.now(); if (auto) advance((n - last) / 1000); last = n; });
+  window.sim = {sound, step: advance, camera, hold, world, get auto() { return auto; }, set auto(v) { auto = v; }, get s() { return {state, map, match, guns, current, xp, near, corners, tracking, step, cover}; }, set tracking(v) { tracking = v; }, renderer};
 }
 
 async function begin() {
@@ -255,15 +305,19 @@ async function begin() {
 // ---- controls ----
 const tap = (id, fn) => $(id).addEventListener("click", fn);
 const press = (id, on, off) => { const e = $(id); e.addEventListener("pointerdown", ev => { ev.preventDefault(); try { e.setPointerCapture(ev.pointerId); } catch { /* synthetic */ } on(); }); if (off) for (const n of ["pointerup", "pointercancel", "lostpointercapture"]) e.addEventListener(n, off); };
-tap("start", begin); tap("corner", addCorner); tap("undo", () => { corners.pop(); refreshMark(); }); tap("done", buildMap);
+tap("start", begin); tap("corner", addCorner); tap("undo", () => { if (step !== "corners") { step = "corners"; world.setFloor(0, 1); } else corners.pop(); refreshMark(); }); tap("done", buildMap);
 press("fire", () => hold.fire = true, () => hold.fire = false);
 press("aim", () => { hold.aim = !hold.aim; $("aim").classList.toggle("on", hold.aim); });
-press("reload", () => { if (match?.alive && guns[current].reload()) sound.play("reload", .7); });
+press("reload", () => { if (match?.alive && guns[current].reload()) reloadSound(); });
 press("swap", () => { if (match?.alive) swap(); });
+for (const b of document.querySelectorAll("[data-cover]")) b.addEventListener("click", () => setCover(b.dataset.cover)); setCover(cover);
+tap("up", () => world.nudge(.03)); tap("down", () => world.nudge(-.03));
 tap("pause", () => go("paused")); tap("resume", () => go("play"));
 for (const id of ["remark", "remark2"]) tap(id, () => { world.carry(false, [0, 0]); startMark(); });
 tap("quit", () => { world.carry(false, [0, 0]); world.clearMap(); world.showGun(-1); match = null; go("menu"); });
 tap("again", startMatch); tap("retry", () => location.reload());
+// Calls and other apps can silence the page; the next touch brings the sound back.
+document.addEventListener("pointerdown", () => sound.wake(), true);
 for (const e of ["gesturestart", "contextmenu", "dblclick"]) document.addEventListener(e, x => x.preventDefault());
 document.addEventListener("visibilitychange", () => { if (document.hidden && state === "play") go("paused"); });
 

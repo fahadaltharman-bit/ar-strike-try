@@ -49,3 +49,10 @@ details p{margin-top:6px}
 #swap{right:calc(30px + var(--r));bottom:calc(128px + var(--b))}
 #aim.on{background:var(--go);color:#1b1503}
 @media (orientation:portrait){.goal{top:calc(72px + var(--t));max-width:calc(100% - 32px);width:max-content}#alert.near{padding-bottom:230px}.gun{bottom:calc(210px + var(--b))}}
+.seg{display:flex;gap:6px;align-items:center}.seg span{flex:1}.seg button{min-height:44px;padding:6px 14px;font-weight:600}.seg [aria-pressed=true]{background:var(--ink);color:#14171a;border-color:var(--ink)}
+[hidden]{display:none!important}
+#dot{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 3px #000,inset 0 0 3px #000;background:radial-gradient(#59d16b 0 3px,transparent 4px)}
+.hitmark.dead{filter:brightness(0) saturate(100%) invert(32%) sepia(90%) saturate(2400%) hue-rotate(350deg);width:36px;height:36px;margin:-18px}
+.num{position:absolute;top:44%;margin-left:22px;font-size:20px;text-shadow:0 0 3px #000,0 1px 2px #000;animation:num .8s ease-out forwards;pointer-events:none}.num.dead{color:var(--go);font-size:24px}
+@keyframes num{to{transform:translateY(-54px);opacity:0}}
+#paused{background:#14171a66}#paused .sheet{background:#14171ae6;border-radius:10px;padding:16px}
