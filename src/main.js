@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import {WEAPONS, KINDS, TARGET, XP, xpFor, levelFor, Gun, generate, coverSize, propDistance, rayProp, contains, edgeDistance, area, dist, clearView, spread, BarrierRule, SAME, into, back, turnBy, match2, moveMap} from "./core.js";
+import {MOST, WEAPONS, KINDS, TARGET, XP, xpFor, levelFor, Gun, generate, coverSize, propDistance, rayProp, contains, edgeDistance, area, dist, clearView, spread, BarrierRule, SAME, into, back, turnBy, match2, moveMap} from "./core.js";
 import {MODES, LADDER, Match, modeOf, enemies, rayPlayer, shareTeams, MAX} from "./match.js";
 import {World, loadAssets, colorOf} from "./world.js";
 import {Room} from "./room.js";
@@ -11,15 +11,15 @@ const $ = id => document.getElementById(id), Q = new URLSearchParams(location.se
 const all = (q, f) => document.querySelectorAll(q).forEach(f);
 const EYE = 1.35; // how high a standing person holds the phone; sets the scale of the room
 let world, state = "menu", ready = false, running = false, tracking = "wait", trackLost = 0, time = 0;
-let tilted = 0, nudged = false, tiltShown = false;
+let side = 0, sideFor = 0; // which way the picture is turned while the phone's own rotation is locked
 let step = "corners", room = new Room(), lift = 0, drift = 1, scanFor = 0, posture = "stand", occluders = true, eyeCal = 1;
 const keep = (k, d) => ({get v() { try { return localStorage[k] ?? d; } catch { return d; } }, set v(x) { try { localStorage[k] = x; } catch { /* private tab */ } }});
-const store = {xp: keep("xp", 0), cover: keep("cover2", "huge"), name: keep("name", ""), mode: keep("mode", "ctf"), bots: keep("bots", 2)};
+const store = {xp: keep("xp", 0), cover: keep("cover2", "huge"), name: keep("name", ""), mode: keep("mode", "ctf"), bots: keep("bots", 2), count: keep("count", 0)};
 let xp = +store.xp.v || 0;
 
 // Who plays and what. role: "solo" (this phone alone), "host" (opened the room) or "guest".
 let role = "solo", net = null, me = "me", people = [], S = null, M = null, session = 0;
-const cfg = {mode: modeOf(store.mode.v).id, random: true, bots: 0, cover: store.cover.v, all: false};
+const cfg = {mode: modeOf(store.mode.v).id, random: true, bots: 0, cover: store.cover.v, count: +store.count.v || 0, all: false};
 let soloBots = +store.bots.v || 2;
 // The floor everyone shares, and how this phone sees it.
 let place = null, map = null, lmap = null, T = SAME, aligned = false, corners = [], photos = [], marks = [];
@@ -73,7 +73,7 @@ function refreshMark() {
   $("undo").textContent = floor ? "تخطّ" : check ? "أعد الضبط" : ref ? "رجوع" : "تراجع"; $("corner").hidden = floor; $("done").hidden = floor || ref || check; $("undo").hidden = floor && scanFor < 12;
   $("corner").textContent = check ? "مضبوطة" : ref ? "هذي النقطة" : "حط زاوية"; $("undo").disabled = floor ? tracking === "wait" : ref || check ? false : !n; $("done").disabled = n < 3;
   $("corner").disabled = tracking === "wait"; $("guide").hidden = !ref; if (ref) drawPlan(step === "ref0" ? 0 : 1);
-  $("markText").textContent = tiltShown ? "الجوال مايل: امسكه بالطول، أو فك قفل الدوران إذا تبي تلعب بالعرض." : tracking === "wait" ? "وقف، وامسك الجوال عند صدرك، ووجّهه للأرض، وحرّكه بشويش يمين ويسار."
+  $("markText").textContent = tracking === "wait" ? "وقف، وامسك الجوال عند صدرك، ووجّهه للأرض، وحرّكه بشويش يمين ويسار."
     : floor ? scanFor < 8 ? "نبحث عن الأرض… وجّه الجوال للأرض وامش خطوتين يمين ويسار بشويش." : "ما لقيناها للحين. ابعد عن الكرسي، ووجّه الجوال على أرض فيها نقشة أو سجادة."
     : step === "ref0" ? "وجّه الدائرة على النقطة 1 من الساحة (أول زاوية انرسمت)، واضغط «هذي النقطة»."
     : step === "ref1" ? "الحين امش للنقطة 2، ووجّه الدائرة عليها، واضغط «هذي النقطة»."
@@ -90,7 +90,7 @@ function drawPlan(now) {
 }
 let snap = null; // asks the next drawn frame for a small picture
 /** Called right after a frame is drawn, while its picture is still readable. */
-function drawn(canvas) { if (!snap) return; const f = snap; snap = null; try { const c = el("canvas"), k = Math.min(canvas.width, canvas.height) * .8; c.width = c.height = 200; c.getContext("2d").drawImage(canvas, (canvas.width - k) / 2, (canvas.height - k) / 2, k, k, 0, 0, 200, 200); f(c.toDataURL("image/jpeg", .6)); } catch { /* only a picture */ } }
+function drawn(canvas) { if (!snap) return; const f = snap; snap = null; try { const c = el("canvas"), k = Math.min(canvas.width, canvas.height) * .8; c.width = c.height = 200; const g = c.getContext("2d"); g.translate(100, 100); g.rotate(-side * Math.PI / 2); g.drawImage(canvas, (canvas.width - k) / 2, (canvas.height - k) / 2, k, k, -100, -100, 200, 200); f(c.toDataURL("image/jpeg", .6)); } catch { /* only a picture */ } }
 function addCorner() {
   if (step === "check") return placeReady();
   const p = world.floorPoint(); if (!p) return toast("وجّه الجوال للأرض أكثر");
@@ -127,14 +127,14 @@ function placeReady(fresh) {
   if (role === "guest") { net.send({k: "ready", v: true}); return go("lobby"); }
   place.blocked = furniture().filter(f => contains(place.corners.map(p => into(T, p)), f)).map(f => back(T, [f[0], f[1]]));
   if (!newMap()) return; if (!fresh && place.photos) saved.keep(place);
-  if (role === "solo") return startMatch(); go("lobby"); net.send(floorMessage()); for (const p of people) if (p.id !== me) p.ready = false; sendLobby();
+  if (role === "solo") return prepare(); go("lobby"); net.send(floorMessage()); for (const p of people) if (p.id !== me) p.ready = false; sendLobby();
 }
-const coverOptions = () => ({covers: cfg.cover !== "off", level: {huge: 2, big: 1}[cfg.cover] || 0});
+const coverOptions = () => ({covers: cfg.cover !== "off", level: {huge: 2, big: 1}[cfg.cover] || 0, count: cfg.count});
 function newMap(extra = {}) {
   let r = generate(place.corners, 3, Math.random, {...coverOptions(), blocked: place.blocked || [], ...extra}), full = false;
   if (r.problem && place.blocked?.length) { r = generate(place.corners, 3, Math.random, {...coverOptions(), ...extra}); full = true; }
   if (r.problem) { toast("ما قدرنا نبني الساحة. ارسمها من جديد", 3.5); return false; }
-  map = r.map; map.level = r.level; coverSize(r.level); lmap = moveMap(T, map);
+  map = r.map; map.level = r.level; if (cfg.count && r.total < r.wanted && cfg.cover !== "off") setTimeout(() => toast(`المكان ياخذ ${r.total} بس، عشان يبقى طريق تمشي فيه`, 3.5), 60); coverSize(r.level); lmap = moveMap(T, map);
   if (full || (place.blocked || []).length > 6) setTimeout(() => toast("فيه أثاث داخل الساحة. انتبه له، والأفضل تشيله", 4), 50); return true;
 }
 const floorMessage = () => ({k: "floor", corners: place.corners});
@@ -184,7 +184,7 @@ function fromGuest(id, d) {
 function fromHost(d) {
   if (d.k === "you") me = d.id;
   if (d.k === "full") { net.dead = true; role = "solo"; net.close(); net = null; fail("الغرفة ممتلية", `أكثر شي ${MAX} لاعبين.`); }
-  if (d.k === "lobby") { const old = people; people = d.people; Object.assign(cfg, d.cfg); cfg.placed = d.placed; cfg.playing = d.playing; if (S && S.phase !== "over" && !d.playing) { S = null; world?.clearMap(); world?.showGun(-1); go("lobby"); toast("صاحب الغرفة أنهى المباراة", 3); } if (old.length) for (const p of people) if (p.id !== me && !old.some(o => o.id === p.id)) notice(`${p.name} دخل الغرفة`); if (state === "lobby") lobby(); }
+  if (d.k === "lobby") { const old = people; people = d.people; Object.assign(cfg, d.cfg); showCover(); cfg.placed = d.placed; cfg.playing = d.playing; if (S && S.phase !== "over" && !d.playing) { S = null; world?.clearMap(); world?.showGun(-1); go("lobby"); toast("صاحب الغرفة أنهى المباراة", 3); } if (old.length) for (const p of people) if (p.id !== me && !old.some(o => o.id === p.id)) notice(`${p.name} دخل الغرفة`); if (state === "lobby") lobby(); }
   if (d.k === "floor") { const same = place && JSON.stringify(place.corners) === JSON.stringify(d.corners); if (!same) { place = {corners: d.corners}; aligned = false; } else if (aligned) net.send({k: "ready", v: true}); if (state === "lobby") lobby(); }
   if (d.k === "start") { S = d.s; map = d.map; coverSize(map.level); if (aligned) enterMatch(); }
   if (d.k === "map") { map = d.map; coverSize(map.level); if (aligned && S) { lmap = moveMap(T, map); world.build(lmap); arena(); rule = new BarrierRule(); } }
@@ -205,15 +205,37 @@ function lobby() {
   $("lobbyWait").textContent = H ? !map ? "جهّز الساحة أول، وبعدها كل واحد يضبط جواله عليها." : alone ? "ننتظر أصحابك، أو أضف درونات." : late.length ? `ننتظر: ${late.map(p => p.name).join("، ")}` : "الكل جاهز." : !place ? "ننتظر صاحب الغرفة يجهّز الساحة. خلك واقف معه في نفس المكان." : !aligned ? "خلّ صاحب الغرفة يوريك النقطة 1 والنقطة 2 على الأرض." : cfg.playing ? "فيه مباراة شغّالة. تدخل مع الجاية." : "جاهز. ننتظر صاحب الغرفة يبدأ.";
   if (world && place && aligned) world.drawMarks(place.corners.map(p => into(T, p)), null, true, refPoints().map(p => into(T, p)));
 }
-function showMode() { all("[data-mode]", b => b.setAttribute("aria-pressed", b.dataset.mode === cfg.mode)); $("modeHint").textContent = modeOf(cfg.mode).hint; }
+function showMode() { all("[data-mode]", b => b.setAttribute("aria-pressed", b.dataset.mode === cfg.mode)); $("modeHint").textContent = $("modeHint3").textContent = modeOf(cfg.mode).hint; }
 function setMode(id) { if (M && role !== "solo") return; cfg.mode = store.mode.v = id; showMode(); sendLobby(); }
-function setCover(v) {
-  cfg.cover = store.cover.v = v; all("[data-cover]", b => b.setAttribute("aria-pressed", b.dataset.cover === v)); if (!host() || !map) return;
-  if (!M) { newMap(); return sendLobby(); }
+function setCover(v) { cfg.cover = store.cover.v = v; remap(); }
+/** n: 0 lets the floor's size decide. */
+function setCount(n) { cfg.count = store.count.v = n; remap(); if (n && map && place && standing() < n) { cfg.count = store.count.v = standing(); showCover(); sendLobby(); } }
+const standing = () => map ? map.props.length : 0;
+function showCover() {
+  all("[data-cover]", b => b.setAttribute("aria-pressed", b.dataset.cover === cfg.cover)); all(".count", r => r.hidden = cfg.cover === "off");
+  all("[data-count=auto]", b => b.setAttribute("aria-pressed", !cfg.count)); all(".count output", o => o.textContent = cfg.count || (map ? standing() : "–"));
+}
+/** New pieces after a change of size or number. */
+function remap() {
+  rebuild(); showCover();
+}
+function rebuild() {
+  if (!host() || !map || !place) return;
+  if (!M) { newMap(); if (state === "paused") world.build(lmap); return sendLobby(); }
   // Mid-match: same starts and objectives, new pieces, never on top of anyone.
   if (!newMap({bases: map.bases, clear: [...S.players.map(p => p.home), ...S.zones.map(z => z.at), ...(S.crate ? [S.crate.at] : []), ...S.players.filter(p => p.at[0] < 900).map(p => p.at)]})) return;
   M.setMap(map); net?.send({k: "map", map}); world.build(lmap); arena(); rule = new BarrierRule();
 }
+
+// ---- settings: before a match (alone) and during one ----
+function sheet(before) {
+  const h = host(); $("pausedTitle").textContent = before ? "جاهز؟ عدّل اللي تبيه" : role === "solo" ? "اللعبة موقّفة" : "الإعدادات"; $("resume").textContent = before ? "ابدأ اللعب" : "كمّل اللعب";
+  $("pausedNote").textContent = before || role === "solo" ? "" : h ? "المباراة مستمرة عند الباقين، والتغيير يوصل للكل." : "المباراة مستمرة عند الباقين.";
+  for (const id of ["modes3", "modeHint3", "botRow", "other"]) $(id).hidden = !before; for (const id of ["realign", "fix", "quit"]) $(id).hidden = before; $("redo").hidden = before || role !== "solo"; $("allRow").hidden = !h; $("all2").checked = cfg.all;
+  go("paused"); document.body.classList.toggle("guest", !h); document.body.classList.toggle("before", before); showCover(); showMode();
+}
+/** Alone: the floor is ready and the pieces stand on it, so changes show at once. */
+function prepare() { S = M = null; role = "solo"; cfg.all = $("all").checked; world.showGun(-1); lmap = moveMap(T, map); world.build(lmap); sheet(true); }
 
 // ---- match ----
 function startMatch() {
@@ -296,9 +318,9 @@ function finish(won, draw) {
 }
 function rematch() { S = null; if (!newMap()) return; if (role === "host") { const late = people.filter(p => !p.ready); if (late.length) { toast(`ننتظر: ${late.map(p => p.name).join("، ")}`); return go("lobby"); } } startMatch(); }
 /** Back to the menu or the lobby; the floor stays known. */
-function change() { S = M = null; world.clearMap(); world.showGun(-1); role === "solo" ? go("menu") : go("lobby"); }
+function change() { S = M = null; world.clearMap(); world.showGun(-1); role === "solo" ? newMap() ? prepare() : go("menu") : go("lobby"); }
 function quit() {
-  const was = role; S = M = null; world?.clearMap(); world?.showGun(-1); net?.close(); net = null; if (was === "guest") { place = map = null; aligned = false; } role = "solo"; people = []; cfg.mode = modeOf(store.mode.v).id; cfg.cover = store.cover.v; showMode(); setInvite(""); go("menu"); busy();
+  const was = role; S = M = null; world?.clearMap(); world?.showGun(-1); net?.close(); net = null; if (was === "guest") { place = map = null; aligned = false; } role = "solo"; people = []; cfg.mode = modeOf(store.mode.v).id; cfg.cover = store.cover.v; cfg.count = +store.count.v || 0; showCover(); showMode(); setInvite(""); go("menu"); busy();
 }
 
 const tmp = {p: new THREE.Vector3(), d: new THREE.Vector3(), u: new THREE.Vector3()};
@@ -369,7 +391,7 @@ function aimFor(p) {
 }
 const v3 = new THREE.Vector3();
 /** Screen position of a floor point, {x, y} in percent, or null behind the phone. */
-function project(at, y) { v3.set(at[0], y, at[1]); world.root.localToWorld(v3); v3.applyMatrix4(world.camera.matrixWorldInverse); if (v3.z > -.05) return null; v3.applyMatrix4(world.camera.projectionMatrix); return {x: (v3.x + 1) * 50, y: (1 - v3.y) * 50}; }
+function project(at, y) { v3.set(at[0], y, at[1]); world.root.localToWorld(v3); v3.applyMatrix4(world.camera.matrixWorldInverse); if (v3.z > -.05) return null; v3.applyMatrix4(world.camera.projectionMatrix); const a = (v3.x + 1) * 50, b = (1 - v3.y) * 50; return side > 0 ? {x: b, y: 100 - a} : side ? {x: 100 - b, y: a} : {x: a, y: b}; }
 function overlays(p) {
   const at = aimFor(p), w = $("way"); w.hidden = !at;
   if (at) {
@@ -381,7 +403,7 @@ function overlays(p) {
     if (q.id === me || !q.alive || q.at[0] > 900 || !q.ready) continue; const s = seen(q), friend = teams && q.team === p.team, top = project(s.at, q.bot ? q.y + .36 : q.y + .42); if (!top || top.x < 0 || top.x > 100 || top.y < 0 || top.y > 95) continue;
     // Opponents are named only while nothing stands between, so cover still hides them.
     const e = world.eye(); if (!friend && !clearView(lmap, [e.x, e.y, e.z], [s.at[0], q.y * .9, s.at[1]])) continue;
-    const t = box.children[n] || box.appendChild(el("div")); n++; t.hidden = false; if (!t.firstChild) t.append(el("b"), el("s")), t.lastChild.append(el("i")); t.className = teams ? ["blue", "red"][q.team] : "foe"; t.style.left = top.x + "%"; t.style.top = Math.max(innerHeight < 500 ? 24 : 14, top.y) + "%"; if (t.firstChild.textContent !== q.name) t.firstChild.textContent = q.name; t.lastChild.firstChild.style.width = q.hp + "%";
+    const t = box.children[n] || box.appendChild(el("div")); n++; t.hidden = false; if (!t.firstChild) t.append(el("b"), el("s")), t.lastChild.append(el("i")); t.className = teams ? ["blue", "red"][q.team] : "foe"; t.style.left = top.x + "%"; t.style.top = Math.max(high() < 500 ? 24 : 14, top.y) + "%"; if (t.firstChild.textContent !== q.name) t.firstChild.textContent = q.name; t.lastChild.firstChild.style.width = q.hp + "%";
   }
   for (let i = n; i < box.children.length; i++) box.children[i].hidden = true;
 }
@@ -416,15 +438,23 @@ function play(dt) {
   world.animateGun(dt, time, hold.aim, g.progress, !can); hud(); overlays(p);
 }
 
+/** Held on its side with rotation locked, the page stays upright, so the game turns its own buttons, words and weapon. */
+function watchSide(dt) {
+  if (tracking !== "ok") return; const e = world.camera.matrixWorld.elements; if (Math.hypot(e[1], e[5]) < .35) return; // aimed straight down: no telling
+  const a = Math.atan2(e[1], e[5]) * 57.3, want = Math.abs(a) > (side ? 35 : 55) && Math.abs(a) < 145 ? Math.sign(a) : Math.abs(a) >= 145 ? side : 0;
+  if (want === side) { sideFor = 0; return; } if ((sideFor += dt) > .7) setSide(want); // longer than the phone needs to turn the page by itself
+}
+const tall = () => (innerHeight > innerWidth) === !side, high = () => side ? innerWidth : innerHeight;
+function setSide(v) { side = v; sideFor = 0; const c = document.documentElement.classList; c.toggle("turn1", v === 1); c.toggle("turn-1", v === -1); c.toggle("tall", tall()); world?.turn(v); }
+let wide0 = innerWidth > innerHeight; setSide(0);
+addEventListener("resize", () => { const w = innerWidth > innerHeight; setSide(w === wide0 ? side : 0); wide0 = w; });
+
 /** One frame, whoever drives the camera. */
 function frame(dt) {
   dt = Math.min(dt, .1); time += dt;
+  watchSide(dt);
   if (toastFor > 0 && (toastFor -= dt) <= 0) $("toast").classList.remove("on");
   if (state === "mark") {
-    // On its side: either the phone's rotation is locked, or the engine missed the turn while starting.
-    const side = tracking === "ok" && Math.abs(world.camera.matrixWorld.elements[1]) > .7; tilted = side ? tilted + dt : 0;
-    if (tilted > 1 && !nudged) { nudged = true; dispatchEvent(new Event("orientationchange")); if (!corners.length && !marks.length && !S) { window.XR8?.XrController.recenter(); room = new Room(); } }
-    if ((tilted > 2.5) !== tiltShown) { tiltShown = !tiltShown; refreshMark(); }
     const p = tracking === "ok" && world.floorPoint(), on = step === "corners" || step.startsWith("ref"); world.reticle.visible = world.grid.visible = !!p && on;
     if (p) { world.reticle.position.set(p[0], .006, p[1]); world.grid.material.uniforms.c.value.set(p[0], p[1]); }
     if (step === "corners") world.drawMarks(corners, p); else if (step === "ref1") { const q = world.root.worldToLocal(marks[0].clone()); world.drawMarks([[q.x, q.z]], p); } else if (step !== "check") world.drawMarks([]);
@@ -529,14 +559,16 @@ const tap = (id, fn) => $(id).addEventListener("click", fn);
 const press = (id, on, off) => { const e = $(id); e.addEventListener("pointerdown", ev => { ev.preventDefault(); try { e.setPointerCapture(ev.pointerId); } catch { /* synthetic */ } on(); }); if (off) for (const n of ["pointerup", "pointercancel", "lostpointercapture"]) e.addEventListener(n, off); };
 let invite = "";
 function setInvite(code) { invite = code; $("invited").hidden = !code; $("choices").hidden = !!code; $("inviteCode").textContent = code; }
-for (const id of ["modes", "modes2"]) for (const m of MODES) { const b = el("button", "", m.name); b.dataset.mode = m.id; b.onclick = () => setMode(m.id); $(id).append(b); }
+for (const id of ["modes", "modes2", "modes3"]) for (const m of MODES) { const b = el("button", "", m.name); b.dataset.mode = m.id; b.onclick = () => setMode(m.id); $(id).append(b); }
 all("[data-bots]", b => { const show = () => all("[data-bots]", x => x.setAttribute("aria-pressed", +x.dataset.bots === soloBots)); b.onclick = () => { soloBots = store.bots.v = +b.dataset.bots; show(); }; show(); });
 all("[data-fill]", b => b.onclick = () => { cfg.bots = +b.dataset.fill; sendLobby(); });
 all("[data-random]", b => b.onclick = () => { cfg.random = b.dataset.random === "1"; if (!cfg.random) shareTeams(people, false); sendLobby(); });
 all("[data-team]", b => b.onclick = () => { if (role === "host") { people[0].team = +b.dataset.team; sendLobby(); } else net.send({k: "team", t: +b.dataset.team}); });
 all("[data-cover]", b => b.addEventListener("click", () => setCover(b.dataset.cover)));
 const setPosture = v => { posture = v; all("[data-posture]", b => b.setAttribute("aria-pressed", b.dataset.posture === v)); };
-all("[data-posture]", b => b.addEventListener("click", () => setPosture(b.dataset.posture))); setPosture("stand"); setCover(cfg.cover); showMode();
+all("[data-posture]", b => b.addEventListener("click", () => setPosture(b.dataset.posture))); setPosture("stand"); showCover(); showMode();
+all("[data-count]", b => b.addEventListener("click", () => { const d = b.dataset.count, now = cfg.count || (map ? standing() : 4); setCount(d === "auto" ? 0 : Math.min(MOST, Math.max(1, now + +d))); }));
+$("all2").addEventListener("change", () => { cfg.all = $("all").checked = $("all2").checked; sendLobby(); });
 $("name").value = store.name.v; $("name").addEventListener("input", () => { $("nameErr").hidden = true; store.name.v = clean($("name").value); });
 tap("start", async () => { role = "solo"; cfg.mode = modeOf(store.mode.v).id; await grant(); showPlaces(); });
 tap("host", openRoom); tap("join", () => joinRoom($("code").value)); tap("enter", () => joinRoom(invite)); tap("noInvite", () => { history.replaceState(null, "", location.pathname + (SIM ? "?sim" : "")); setInvite(""); });
@@ -550,8 +582,8 @@ press("reload", () => { if (mine()?.alive && guns[current].reload()) reloadSound
 press("swap", () => { if (mine()?.alive) swap(); });
 tap("up", () => { lift += .03; world.nudge(.03 * world.k); }); tap("down", () => { lift -= .03; world.nudge(-.03 * world.k); });
 tap("hide", () => { occluders = !occluders; $("hide").setAttribute("aria-pressed", occluders); $("hide").textContent = occluders ? "شغّال" : "مطفي"; occludeIn = 0; });
-const pause = () => { $("pausedNote").textContent = role === "solo" ? "" : "المباراة مستمرة عند الباقين."; go("paused"); document.body.classList.toggle("guest", role === "guest"); };
-tap("pause", pause); tap("resume", () => S ? go("play") : role === "solo" ? go("menu") : go("lobby")); tap("realign", () => { next = "play"; startMark("ref0"); }); tap("quit", () => role === "host" ? change() || sendLobby() : quit());
+const pause = () => sheet(false);
+tap("pause", pause); tap("resume", () => S ? go("play") : role === "solo" ? map ? startMatch() : go("menu") : go("lobby")); tap("redo", change); tap("other", () => { world.clearMap(); showPlaces(); }); tap("realign", () => { next = "play"; startMark("ref0"); }); tap("quit", () => role === "host" ? change() || sendLobby() : quit());
 tap("again", rematch); tap("change", change); tap("retry", () => location.reload());
 // Calls and other apps can silence the page; the next touch brings the sound back.
 document.addEventListener("pointerdown", () => sound.wake(), true);

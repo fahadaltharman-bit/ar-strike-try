@@ -9,10 +9,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body class="s-menu">
 <canvas id="view"></canvas>
+<div id="ui">
 
 <section id="menu" class="screen">
   <div class="sheet wide">
@@ -30,6 +31,7 @@
       <div class="join"><input id="code" dir="ltr" maxlength="5" autocomplete="off" autocapitalize="characters" placeholder="رمز الغرفة" aria-label="رمز الغرفة"><button id="join" disabled>ادخل غرفة</button></div>
       <details id="options"><summary>الإعدادات</summary>
         <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
+        <div class="seg count host" role="group" aria-label="عدد الحواجز"><span>عدد الحواجز</span><button data-count="auto">حسب المكان</button><button data-count="-1" aria-label="أقل">−</button><output></output><button data-count="1" aria-label="أكثر">+</button></div>
         <div class="seg" role="group" aria-label="الدرونات"><span>درونات التدريب</span><button data-bots="1">1</button><button data-bots="2">2</button><button data-bots="3">3</button><button data-bots="4">4</button></div>
         <div class="seg" role="group" aria-label="وضعك"><span>تلعب وأنت</span><button data-posture="stand">واقف</button><button data-posture="sit">جالس</button></div>
         <label class="check"><input type="checkbox" id="all"> افتح كل الأسلحة للتجربة</label>
@@ -54,6 +56,7 @@
     <div id="hostRows">
       <div class="modes" id="modes2" role="group" aria-label="الطور"></div>
       <div class="seg" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
+      <div class="seg count host" role="group" aria-label="عدد الحواجز"><span>عدد الحواجز</span><button data-count="auto">حسب المكان</button><button data-count="-1" aria-label="أقل">−</button><output></output><button data-count="1" aria-label="أكثر">+</button></div>
       <div class="seg" role="group" aria-label="الدرونات"><span>درونات تكمل الفرق</span><button data-fill="0">بدون</button><button data-fill="1">1</button><button data-fill="2">2</button><button data-fill="4">4</button></div>
     </div>
     <p class="small" id="lobbyMode"></p>
@@ -84,7 +87,7 @@
 <section id="hud" class="screen clear" dir="ltr">
   <div id="hurt"></div>
   <div class="top">
-    <button id="pause" aria-label="إيقاف">II</button>
+    <button id="pause" dir="rtl"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="17" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/></svg>الإعدادات</button>
     <div class="score" id="score"><b class="blue" id="s0"></b><span id="clock"></span><b class="red" id="s1"></b><em id="round"></em></div>
   </div>
   <div class="goal" id="goal" dir="rtl"></div>
@@ -107,13 +110,19 @@
 <div id="toast" aria-live="polite"></div>
 <div id="alert"></div>
 
-<section id="paused" class="screen"><div class="sheet"><h2>موقّفة</h2>
+<section id="paused" class="screen"><div class="sheet"><h2 id="pausedTitle"></h2>
   <button id="resume" class="main">كمّل اللعب</button>
   <p class="small" id="pausedNote"></p>
+  <div class="modes" id="modes3" role="group" aria-label="الطور"></div><p class="small" id="modeHint3"></p>
   <button id="realign">الأشياء تحركت؟ اضبط المكان</button>
   <div class="seg host" role="group" aria-label="الحواجز"><span>الحواجز</span><button data-cover="huge">ضخمة</button><button data-cover="big">كبيرة</button><button data-cover="normal">عادية</button><button data-cover="off">بدون</button></div>
-  <div class="seg"><span>طايرة أو غارقة؟</span><button id="down">نزّلها</button><button id="up">ارفعها</button></div>
+  <div class="seg count host" role="group" aria-label="عدد الحواجز"><span>عدد الحواجز</span><button data-count="auto">حسب المكان</button><button data-count="-1" aria-label="أقل">−</button><output></output><button data-count="1" aria-label="أكثر">+</button></div>
+  <div class="seg" id="botRow" role="group" aria-label="الدرونات"><span>درونات التدريب</span><button data-bots="1">1</button><button data-bots="2">2</button><button data-bots="3">3</button><button data-bots="4">4</button></div>
+  <div class="seg" id="fix"><span>طايرة أو غارقة؟</span><button id="down">نزّلها</button><button id="up">ارفعها</button></div>
   <div class="seg"><span>الأثاث يخفي اللي وراه</span><button id="hide" aria-pressed="true">شغّال</button></div>
+  <label class="check" id="allRow"><input type="checkbox" id="all2"> افتح كل الأسلحة للتجربة</label>
+  <button id="redo">غيّر الطور وابدأ من جديد</button>
+  <button id="other">ساحة ثانية</button>
   <button id="quit">اطلع من المباراة</button></div></section>
 <section id="result" class="screen"><div class="sheet"><h2 id="resTitle"></h2><p class="lead" id="resText"></p>
   <ul class="people" id="resPeople"></ul>
@@ -122,6 +131,7 @@
   <p class="small" id="resWait" hidden>صاحب الغرفة يبدأ المباراة الجاية.</p></div></section>
 <section id="error" class="screen"><div class="sheet"><h2 id="errTitle"></h2><p id="errText"></p>
   <button id="retry" class="main">حاول مرة ثانية</button></div></section>
-<script src="game.js?v=4"></script>
+</div>
+<script src="game.js?v=5"></script>
 </body>
 </html>

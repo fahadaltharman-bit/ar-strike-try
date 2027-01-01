@@ -83,6 +83,8 @@ export class World {
     this.sun.shadow.mapSize.set(1024, 1024);
     this.sun.shadow.bias = -.0006; this.sun.shadow.normalBias = .01; this.sun.shadow.radius = 4;
     if (!camera.parent) scene.add(camera);
+    // Everything held in the hand. It turns with the picture when the phone lies on its side.
+    this.hand = new THREE.Group(); this.side = 0; camera.add(this.hand);
 
     // Everything below lives in metres on the real floor; the tracker's own floor may be at another height and scale.
     const root = this.root = new THREE.Group(); scene.add(root); this.k = 1;
@@ -112,7 +114,7 @@ export class World {
     this.glow = new THREE.PointLight(0xffbf66, 0, 3);
     this.barrels = []; this.drones = new Map(); this.cache = new Map();
     // Lights only the weapon: everything else is out of its reach.
-    this.key = new THREE.PointLight(0xfff1dd, .55, 1.1, 1.6); this.key.position.set(-.25, .28, .05); this.rim = new THREE.PointLight(0xbfd4ff, .35, 1.1, 1.6); this.rim.position.set(.4, .05, -.25); camera.add(this.key, this.rim);
+    this.key = new THREE.PointLight(0xfff1dd, .55, 1.1, 1.6); this.key.position.set(-.25, .28, .05); this.rim = new THREE.PointLight(0xbfd4ff, .35, 1.1, 1.6); this.rim.position.set(.4, .05, -.25); this.hand.add(this.key, this.rim);
     this.effects();
     this.buildGuns();
   }
@@ -128,7 +130,7 @@ export class World {
       model.traverse(o => { if (o.isMesh) { const k = o.material = o.material.clone(); k.envMapIntensity = 1.35; for (const t of [k.map, k.normalMap, k.roughnessMap]) if (t) { t.anisotropy = 8; t.needsUpdate = true; } } });
       turn.rotation.y = Math.PI / 2;
       model.position.copy(g).negate();
-      turn.add(model); root.add(turn); root.visible = false; this.camera.add(root);
+      turn.add(model); root.add(turn); root.visible = false; this.hand.add(root);
       const d = m.clone().sub(g);
       const slide = model.children.find(c => /slide/.test(c.name));
       const mag = model.children.find(c => /magazine/.test(c.name)); if (mag) { mag.position.x = g.x + MAG.x; mag.position.y = g.y + MAG.y; mag.rotation.z = MAG.a; }
@@ -158,7 +160,7 @@ export class World {
 
   /** A spent case leaves the gun to the right and bounces on the floor. */
   eject() {
-    const c = this.cases[this.nextCase = (this.nextCase + 1) % this.cases.length], q = this.camera.getWorldQuaternion(new THREE.Quaternion()), side = V(1, .55, .15).applyQuaternion(q), at = this.root.worldToLocal(this.gun.root.localToWorld(V(.015, .055, -.02)));
+    const c = this.cases[this.nextCase = (this.nextCase + 1) % this.cases.length], q = this.hand.getWorldQuaternion(new THREE.Quaternion()), side = V(1, .55, .15).applyQuaternion(q), at = this.root.worldToLocal(this.gun.root.localToWorld(V(.015, .055, -.02)));
     c.position.copy(at); c.visible = true; Object.assign(c.userData, {t: 2.5, v: side.multiplyScalar(1.3 + Math.random() * .5), s: V(Math.random() * 20, 12, Math.random() * 20)}); c.scale.setScalar(this.gun.bolt ? 1.9 : 1);
   }
   /** Muzzle in floor metres. */
@@ -173,11 +175,11 @@ export class World {
     // The weapon lags slightly behind the phone's real rotation, which gives it weight.
     const e = new THREE.Euler().setFromQuaternion(this.last.invert().multiply(this.camera.quaternion), "YXZ");
     this.last.copy(this.camera.quaternion);
-    const t = new THREE.Vector2(e.y, e.x).multiplyScalar(57.3 * .02 / Math.max(dt, .001)).clampLength(0, 5);
+    const t = (this.side ? new THREE.Vector2(-e.x * this.side, e.y * this.side) : new THREE.Vector2(e.y, e.x)).multiplyScalar(57.3 * .02 / Math.max(dt, .001)).clampLength(0, 5);
     this.sway.lerp(t, 1 - Math.exp(-dt * 9));
     const loose = 1 - .75 * g.aiming, dip = Math.sin(reload * Math.PI), s = THREE.MathUtils.smoothstep(g.aiming, 0, 1);
     // A phone held upright sees a narrow slice of the room, so the weapon moves in to stay visible.
-    const half = .38 / this.camera.projectionMatrix.elements[0];
+    const half = .38 / this.camera.projectionMatrix.elements[this.side ? 5 : 0];
     const hip = g.hip.clone(); hip.x = Math.min(hip.x, half * .36);
     // Steps: the phone's own movement swings the weapon a little.
     const eye = this.eye(), v = this.was ? Math.min(1.6, Math.hypot(eye.x - this.was.x, eye.z - this.was.z) / Math.max(dt, .001)) : 0; this.was = eye; this.pace = (this.pace || 0) + (v - (this.pace || 0)) * Math.min(1, dt * 5); this.stride = (this.stride || 0) + dt * (2 + this.pace * 6);
@@ -213,6 +215,8 @@ export class World {
     const c = this.camera.getWorldPosition(V(0, 0, 0)), f = k / this.k, p = this.root.position;
     p.x = c.x + (p.x - c.x) * f; p.z = c.z + (p.z - c.z) * f; this.k = k; this.root.scale.setScalar(k); this.root.updateMatrixWorld(true); this.fitShadow();
   }
+  /** side: 1 when the picture's right edge points up, -1 when its left edge does, 0 upright. */
+  turn(side) { this.side = side; this.hand.rotation.z = -side * Math.PI / 2; for (const s of this.signs || []) s.material.rotation = -side * Math.PI / 2; }
   nudge(d) { this.root.position.y += d; this.root.updateMatrixWorld(true); }
 
   floorPoint() {
@@ -223,7 +227,7 @@ export class World {
 
   drawMarks(points, cursor, closed, refs) {
     for (const c of [...this.marks.children]) { if (c.isMesh) c.geometry.dispose(); this.marks.remove(c); }
-    (refs || []).forEach((p, i) => { const s = this.signs?.[i] || ((this.signs ||= [])[i] = new THREE.Sprite(new THREE.SpriteMaterial({map: signTexture(i + 1), depthTest: false, toneMapped: false}))); s.position.set(p[0], .32, p[1]); s.scale.setScalar(.22); this.marks.add(s); const pole = new THREE.Mesh(new THREE.CylinderGeometry(.006, .006, .24, 8).translate(0, .12, 0), this.markMat); pole.position.set(p[0], 0, p[1]); this.marks.add(pole); });
+    (refs || []).forEach((p, i) => { const s = this.signs?.[i] || ((this.signs ||= [])[i] = new THREE.Sprite(new THREE.SpriteMaterial({map: signTexture(i + 1), depthTest: false, toneMapped: false}))); s.position.set(p[0], .32, p[1]); s.scale.setScalar(.22); s.material.rotation = -this.side * Math.PI / 2; this.marks.add(s); const pole = new THREE.Mesh(new THREE.CylinderGeometry(.006, .006, .24, 8).translate(0, .12, 0), this.markMat); pole.position.set(p[0], 0, p[1]); this.marks.add(pole); });
     const mat = this.markMat ||= new THREE.MeshBasicMaterial({color: 0xffc040, toneMapped: false});
     const bar = (a, b) => {
       const l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < .02) return;
@@ -276,7 +280,7 @@ export class World {
   }
   objectives(flags, zones, crate) {
     if (!this.play) return;
-    flags.forEach((f, t) => { const m = this.flags?.[t]; if (!m) return; if (f.by === "me") return this.carry(true, m); if (m.parent === this.camera) this.carry(false); m.position.set(f.at[0], f.by ? .55 : 0, f.at[1]); m.scale.setScalar(f.by ? .75 : 1); });
+    flags.forEach((f, t) => { const m = this.flags?.[t]; if (!m) return; if (f.by === "me") return this.carry(true, m); if (m.parent === this.hand) this.carry(false); m.position.set(f.at[0], f.by ? .55 : 0, f.at[1]); m.scale.setScalar(f.by ? .75 : 1); });
     zones.forEach((z, i) => { const u = this.circles?.[i]?.material.uniforms; if (!u) return; u.c.value.set(z.team < 0 ? 0xd8d4ca : TEAM[z.team]); u.by.value.set(z.by < 0 ? 0xd8d4ca : TEAM[z.by]); u.h.value = z.hold; });
     if (crate && !this.drop) { const d = this.drop = new THREE.Group(), m = models.supply.clone(true), b = new THREE.Box3().setFromObject(m), c = b.getCenter(V(0, 0, 0)); m.position.set(-c.x, -b.min.y, -c.z); const box = new THREE.Group(); box.add(m); box.position.y = 2.6; box.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; }); const ring = new THREE.Mesh(new THREE.PlaneGeometry(ZONE_R * 2, ZONE_R * 2).rotateX(-Math.PI / 2), ringMaterial(0xe0a526)); ring.position.y = .004; d.add(ring, box); Object.assign(d.userData, {box, ring, v: 0}); d.position.set(crate.at[0], 0, crate.at[1]); this.play.add(d); }
     if (!crate && this.drop) { const at = this.drop.position.clone().setY(.2); this.puff(at, 0xc9b98f, .7, .8); this.burst(at, V(0, .8, 0), 14, 0x6b6a3a, 2, .03, .8); this.drop.removeFromParent(); this.drop = null; }
@@ -343,8 +347,8 @@ export class World {
 
   /** A carried flag rides at the player's left, out of the sights. */
   carry(on, f) {
-    if (on && f.parent !== this.camera) { this.camera.add(f); f.position.set(-.42, -1.42, -1.5); f.rotation.set(-.1, Math.PI, .1); f.scale.setScalar(.7); }
-    else if (!on) for (const m of this.flags || []) if (m.parent === this.camera) { if (this.play) this.play.add(m); else m.removeFromParent(); m.rotation.set(0, 0, 0); m.scale.setScalar(1); }
+    if (on && f.parent !== this.hand) { this.hand.add(f); f.position.set(-.42, -1.42, -1.5); f.rotation.set(-.1, Math.PI, .1); f.scale.setScalar(.7); }
+    else if (!on) for (const m of this.flags || []) if (m.parent === this.hand) { if (this.play) this.play.add(m); else m.removeFromParent(); m.rotation.set(0, 0, 0); m.scale.setScalar(1); }
   }
 
   // ---- effects ----
