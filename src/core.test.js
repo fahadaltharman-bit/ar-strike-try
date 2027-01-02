@@ -1,8 +1,8 @@
 import test from "node:test";import assert from "node:assert";import * as c from "./core.js";
 const seeded=s=>()=>{s=(s*16807)%2147483647;return s/2147483647};
 test("xp levels",()=>{assert.deepEqual([2,3,4,5].map(c.xpFor),[200,500,900,1400]);assert.equal(c.levelFor(899),3);assert.equal(c.levelFor(900),4)});
-test("semi-auto fires once per press, auto repeats, empty reloads",()=>{
- let g=new c.Gun(c.WEAPONS[0]),n=0;for(let i=0;i<100;i++)n+=g.tick(true,.016);assert.equal(n,1);
+test("held fire repeats at each gun's pace, empty reloads",()=>{
+ let g=new c.Gun(c.WEAPONS[0]),n=0;for(let i=0;i<100;i++)n+=g.tick(true,.016);assert(n>=6&&n<=8,"pace "+n);
  g=new c.Gun(c.WEAPONS[1]);n=0;for(let i=0;i<300;i++)n+=g.tick(true,.016);assert(n>18,"reloaded and kept firing");
  g=new c.Gun(c.WEAPONS[0]);for(let i=0;i<200&&!g.reloading;i++)g.tick(i%2==0,.11);assert(g.reloading);for(let i=0;i<20;i++)g.tick(false,.1);assert.equal(g.ammo,8)});
 test("ray and distance agree with yaw",()=>{const p={kind:0,at:[0,-2],yaw:Math.PI/2};
@@ -23,7 +23,8 @@ test("no barriers, kept bases and a clear spot",()=>{const r=[[0,0],[4,0],[4,3],
 test("stays off real furniture",()=>{const r=[[0,0],[5,0],[5,4],[0,4]],f=[[2.4,1.9],[2.6,1.9],[2.4,2.1],[2.6,2.1]];for(let s=1;s<20;s++){const {map}=c.generate(r,3,seeded(s*13),{level:1,blocked:f});for(const q of f){for(const p of map.props)assert(c.propDistance(p,q)>=.15);for(const b of map.bases)assert(Math.hypot(b[0]-q[0],b[1]-q[1])>=.3)}}c.coverSize(0)});
 test("bad rooms are refused",()=>{assert.equal(c.generate([[0,0],[1,0],[1,1],[0,1]]).problem,"small");assert.equal(c.generate([[0,0],[3,3],[3,0],[0,3]]).problem,"shape")});
 test("barrier rule",()=>{const b=new c.BarrierRule();assert.equal(b.tick(1,1,.1),"clear");assert.equal(b.tick(.3,.6,.1),"near");assert.equal(b.tick(-.1,.2,.1),"near");assert.equal(b.tick(-.1,-.1,.1),"near");assert.equal(b.tick(-.1,-.1,.1),"out")});
-test("a car fits a large room, more cover in bigger rooms",()=>{const r=[[0,0],[6,0],[6,5],[0,5]];let cars=0,n=0;for(let s=1;s<=12;s++){const {map}=c.generate(r,3,seeded(s*77),{level:2});cars+=map.props.some(p=>c.KINDS[p.kind].name==="car");n+=map.props.filter(p=>c.KINDS[p.kind].cover).length;assert(c.reachable(map,.08,.22))}assert(cars>=9,"cars "+cars);assert(n/12>=3,"cover "+n/12);c.coverSize(0)});
+test("a car fits a large room, more cover in bigger rooms",()=>{const r=[[0,0],[6,0],[6,5],[0,5]];let cars=0,n=0;for(let s=1;s<=12;s++){const {map}=c.generate(r,3,seeded(s*77),{level:2});cars+=map.props.some(p=>c.KINDS[p.kind].name==="car");n+=map.props.filter(p=>c.KINDS[p.kind].cover).length;assert(c.reachable(map,.08,.22))}assert(cars>=6,"cars "+cars);assert(n/12>=2,"cover "+n/12);c.coverSize(0)});
+test("pieces spread out instead of crowding",()=>{const near=(a,b)=>Math.min(...c.corners(a).map(q=>c.propDistance(b,q)),...c.corners(b).map(q=>c.propDistance(a,q)));for(const [w,h,min] of [[4,3,.65],[5,4,.9],[6,5,.9],[8,7,.9]])for(let s=1;s<=12;s++){const {map}=c.generate([[0,0],[w,0],[w,h],[0,h]],3,seeded(s*53),{level:2});map.props.forEach((a,i)=>map.props.slice(i+1).forEach(b=>assert(near(a,b)>=min,w+"x"+h+" "+near(a,b))));if(w>=5)for(const b of map.bases)assert(c.edgeDistance(map.boundary,b)>=.6)}c.coverSize(0)});
 test("another phone's floor lines up",()=>{const T={a:1.1,x:2,z:-.7},p=[.3,1.9],q=c.into(T,p);assert(c.dist(c.back(T,q),p)<1e-9);const g=c.match2([0,0],[3,1],c.into(T,[0,0]),c.into(T,[3,1]));assert(c.dist(c.into(g,p),q)<1e-6&&Math.abs(g.ratio-1)<1e-6);
  const {map}=c.generate([[0,0],[4,0],[4,3],[0,3]],3,seeded(3),{level:1}),m=c.moveMap(T,map);for(let i=0;i<40;i++){const at=[i*.1,i*.07];map.props.forEach((x,k)=>assert(Math.abs(c.propDistance(x,at)-c.propDistance(m.props[k],c.into(T,at)))<1e-6))}c.coverSize(0)});
 test("number of pieces follows the floor, or the number asked for",()=>{const sq=(w,h)=>[[0,0],[w,0],[w,h],[0,h]];

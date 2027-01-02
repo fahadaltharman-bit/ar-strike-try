@@ -1,8 +1,9 @@
 // Game rules, ported from the phone app so the trial plays by the same numbers. No rendering here.
 export const WEAPONS = [
-  {name:"SIDEARM", level:1, damage:26, mag:8, rate:5, reload:1.5, hip:1.2, aim:.3, recoil:1, auto:false, weight:.35},
-  {name:"SCRAPPER", level:2, damage:15, mag:18, rate:11, reload:1.9, hip:2.6, aim:1.2, recoil:.6, auto:true, weight:.15},
-  {name:"LONGSHOT", level:4, damage:90, mag:5, rate:.9, reload:2.8, hip:3.5, aim:.05, recoil:2, auto:false, weight:1},
+  // Every weapon keeps firing at its own pace while the button is held.
+  {name:"SIDEARM", level:1, damage:26, mag:8, rate:5, reload:1.5, hip:1.2, aim:.3, recoil:1, weight:.35},
+  {name:"SCRAPPER", level:2, damage:15, mag:18, rate:11, reload:1.9, hip:2.6, aim:1.2, recoil:.6, weight:.15},
+  {name:"LONGSHOT", level:4, damage:90, mag:5, rate:.9, reload:2.8, hip:3.5, aim:.05, recoil:2, weight:1},
 ];
 // size: [width, height, depth] in metres. made: built from real surfaces or several pieces at the size asked for.
 export const KINDS = [
@@ -21,7 +22,6 @@ export const KINDS = [
 ];
 export const kind = name => KINDS.findIndex(k=>k.name===name);
 const COVER = KINDS.map((k,i)=>i).filter(i=>KINDS[i].cover), CAR=kind("car"), BIGS=["brickwall","concretewall","sandbags","roadblock"].map(kind), SLIM=["cabinet","powerbox","tyres","crate"].map(kind);
-const JOIN=["brickwall","concretewall","sandbags","crate","tyres","cabinet","powerbox"].map(kind);
 export const TARGET = 3;
 /** Cover by level. 1 hides most of a standing person, 2 all of them. Models grow evenly, so they never look stretched. */
 export const NEST = .88; // stacked crates sit into each other a little, so no light shows between them
@@ -39,24 +39,22 @@ export const xpFor = l => 50*(l-1)*(l+2);
 export const levelFor = xp => { let l=1; while (xp>=xpFor(l+1)) l++; return l; };
 
 export class Gun {
-  constructor(s){ this.s=s; this.ammo=s.mag; this.cool=0; this.left=0; this.released=true; }
+  constructor(s){ this.s=s; this.ammo=s.mag; this.cool=0; this.left=0; }
   get reloading(){ return this.left>0; }
   get progress(){ return this.left>0 ? 1-this.left/this.s.reload : 0; }
   tick(trigger, dt){
     this.cool=Math.max(0,this.cool-dt);
     if (this.left>0){
       this.left-=dt;
-      if (this.left>0){ if(!trigger) this.released=true; return false; }
+      if (this.left>0) return false;
       this.left=0; this.ammo=this.s.mag;
     }
-    const wants=trigger&&(this.s.auto||this.released);
-    this.released=!trigger;
-    if (!wants||this.cool>0){ if(wants&&!this.s.auto) this.released=true; return false; }
+    if (!trigger||this.cool>0) return false;
     if (!this.ammo){ this.reload(); return false; }
     this.ammo--; this.cool=1/this.s.rate; return true;
   }
   reload(){ if(this.left>0||this.ammo===this.s.mag) return false; this.left=this.s.reload; return true; }
-  refill(){ this.left=this.cool=0; this.ammo=this.s.mag; this.released=true; }
+  refill(){ this.left=this.cool=0; this.ammo=this.s.mag; }
 }
 
 // ---- floor geometry; points are [x,z] in metres, yaw in radians as three.js rotation.y ----
@@ -93,7 +91,7 @@ export const selfCrossing=poly=>poly.some((a,i)=>poly.some((c,j)=>j>i+1&&!(i===0
 function fits(poly,p){ const c=corners(p); return c.every(x=>contains(poly,x))&&!poly.some((a,i)=>c.some((q,k)=>crosses(a,poly[(i+1)%poly.length],q,c[(k+1)%4]))); }
 function gap(a,b){ return Math.min(propDistance(a,b.at),propDistance(b,a.at),...corners(a).map(c=>propDistance(b,c)),...corners(b).map(c=>propDistance(a,c))); }
 
-const WALK=.8,BASE_CLEAR=.75,EDGE=.3,BODY=.3,MIN_BASES=2;
+const BASE_CLEAR=.75,EDGE=.3,BODY=.3,MIN_BASES=2;
 export function reachable(map,step=.2,body=BODY){
   const [s,g]=map.bases,seen=new Set(["0,0"]),q=[[0,0]];
   while(q.length){ const [i,j]=q.shift(),h=[s[0]+i*step,s[1]+j*step]; if(dist(h,g)<=step*1.01) return true;
@@ -126,8 +124,8 @@ class Walk {
   }
 }
 /** Small rooms can come out without cover, so try a few layouts. Returns {map} or {problem}; the player's own base is index 0. */
-/** How many pieces a floor takes without feeling packed: about one for every 4 square metres. */
-export const MOST=16,autoCount=A=>Math.min(14,Math.max(2,Math.round(A/4)));
+/** How many pieces a floor takes without feeling packed: about one for every 5 square metres. */
+export const MOST=16,autoCount=A=>Math.min(12,Math.max(2,Math.round(A/5)));
 /** count: pieces in all, barrels included. Left out, it follows the size of the floor. */
 export function generate(boundary,targets=3,rnd=Math.random,{covers=true,level=0,bases,clear=[],blocked=[],count=0}={}){
   const A=area(boundary),total=Math.min(MOST,count||autoCount(A)),barrels=Math.min(targets,covers?Math.floor(total/(total<4?2:3)):A<9?1:A<20?2:3),wanted=covers?total-barrels:0;
@@ -135,57 +133,55 @@ export function generate(boundary,targets=3,rnd=Math.random,{covers=true,level=0
   let r,best;
   for(let i=0;i<60;i++){
     if(i===40&&level>1) coverSize(level=1); // no room for the largest
-    // Tight rooms: cover first and pieces closer together; a walkable path is still guaranteed.
-    r=layout(boundary,barrels,rnd,i<6?WALK:i<14?.65:.3,i%2===1,covers,bases,clear,blocked,wanted,!count);
+    // Left to itself it would rather put down fewer pieces than crowd them.
+    r=layout(boundary,barrels,rnd,count?(i<6?1.1:i<12?.75:i<18?.55:.35):i<6?1.2:i<12?.95:i<18?.7:i<24?.5:.35,covers,bases,clear,blocked,wanted,!count,i%2===0);
     if(r.problem) return r;
     const cover=r.map.props.some(p=>KINDS[p.kind].cover),target=!barrels||r.map.props.some(p=>p.kind===TARGET);
     r.level=level; r.total=r.map.props.length; r.wanted=wanted+barrels;
     // Of the first good layouts, the one nearest to the number asked for wins; a car is worth having.
-    const n=(cover||!covers)&&target?1+r.map.props.reduce((a,p)=>a+(p.kind===CAR?count?1.5:4:1),0):covers?cover*.5:target*.5;
+    const n=(cover||!covers)&&target?1+r.map.props.reduce((a,p)=>a+(p.kind===CAR?count?1.5:3.5:1),0):covers?cover*.5:target*.5;
     if(!best||n>best.n){ best=r; r.n=n; }
-    if(best.n>=1&&(!covers||i>=(count&&best.total<total?24:5))) break;
+    if(best.n>=1&&(!covers||best.total>=total&&i>1||i>=(count?24:11))) break;
   }
   if(best.level!==level) coverSize(best.level);
   return best;
 }
-function layout(boundary,targets,rnd,space,coverFirst,covers,bases,clear,blocked,wanted,auto){
+function layout(boundary,targets,rnd,space,covers,bases,clear,blocked,wanted,auto,car){
   if(boundary.length<3||selfCrossing(boundary)) return {problem:"shape"};
   const A=area(boundary),step=Math.max(.2,Math.sqrt(A/900)),pts=[];
   const xs=boundary.map(p=>p[0]),zs=boundary.map(p=>p[1]);
   for(let x=Math.min(...xs);x<=Math.max(...xs);x+=step)for(let z=Math.min(...zs);z<=Math.max(...zs);z+=step){const p=[x,z];if(contains(boundary,p)&&edgeDistance(boundary,p)>=EDGE-1e-6&&!blocked.some(f=>dist(f,p)<.3))pts.push(p);}
-  let best=0,a,b; for(let i=0;i<pts.length;i++)for(let j=i+1;j<pts.length;j++){const d=dist(pts[i],pts[j]);if(d>best){best=d;a=pts[i];b=pts[j];}}
-  if(best<MIN_BASES) return {problem:"small",longest:best};
+  const far=l=>{let d=0,a,b;for(let i=0;i<l.length;i++)for(let j=i+1;j<l.length;j++){const e=dist(l[i],l[j]);if(e>d){d=e;a=l[i];b=l[j];}}return {d,a,b};};
+  let {d:best,a,b}=far(pts); if(best<MIN_BASES) return {problem:"small",longest:best};
+  // Starts stand well inside the floor when it is large enough, so waiting there never means leaving it.
+  for(const e of [.9,.6]){ const f=far(pts.filter(p=>edgeDistance(boundary,p)>=e)); if(f.d>=2.6&&reachable({boundary,bases:[f.a,f.b],props:[],blocked},step)){ ({a,b}=f); break; } }
   if(rnd()<.5)[a,b]=[b,a];
   if(bases)[a,b]=bases;
   const map={boundary,bases:[a,b],props:[],blocked}; if(!reachable(map,step)) return {problem:"split"};
   const any=n=>Math.floor(rnd()*n),pick=()=>pts[any(pts.length)],mid=[(a[0]+b[0])/2,(a[1]+b[1])/2],across=Math.atan2(b[0]-a[0],b[1]-a[1]);
   const walk=new Walk(map); if(!walk.open()) return {problem:"split"};
-  const add=(p,joint)=>{ if(!fits(boundary,p)||blocked.some(f=>propDistance(p,f)<.15)||[...map.bases,...clear].some(h=>propDistance(p,h)<BASE_CLEAR)||map.props.some(o=>o===joint?gap(p,o)<0:gap(p,o)<space)) return false;
-    if(!walk.put(p)) return false; map.props.push(p); return true; };
-  const addTargets=n=>{for(let t=0,k=0;t<150&&k<n;t++)if(add({kind:TARGET,at:pick(),yaw:rnd()*6.28}))k++;};
+  const roomy=A>=14&&space>=1?1.15:BASE_CLEAR;
+  const gapTo=p=>map.props.reduce((m,o)=>Math.min(m,gap(p,o)),9),sits=p=>fits(boundary,p)&&!blocked.some(f=>propDistance(p,f)<.15)&&!clear.some(h=>propDistance(p,h)<BASE_CLEAR)&&!map.bases.some(h=>propDistance(p,h)<roomy);
+  const add=p=>{ if(!sits(p)||gapTo(p)<space||!walk.put(p)) return false; map.props.push(p); return true; };
+  /** Of many places, the one farthest from everything already standing: pieces spread over the whole floor. */
+  const settle=(make,tries=36)=>{ const l=[]; for(let t=0;t<tries;t++){ const p=make(t); if(!p||!sits(p)) continue; const g=gapTo(p); if(g>=space) l.push([Math.min(g,2.6)+rnd()*.35,p]); }
+    l.sort((x,y)=>y[0]-x[0]); for(const [,p] of l.slice(0,6)) if(walk.put(p)){ map.props.push(p); return true; } return false; };
   const turn=()=>any(2)*Math.PI/2+(rnd()-.5)*.35;
   // Most pieces follow the room's own walls, which leaves more usable floor than standing askew.
   let side=0,long=0; boundary.forEach((p,i)=>{const q=boundary[(i+1)%boundary.length],l=dist(p,q); if(l>long){long=l;side=Math.atan2(q[0]-p[0],q[1]-p[1]);}});
   const face=()=>(any(4)?side:across)+turn();
-  /** Sets a piece against the end of another, in line or square to it: corners and longer walls. */
-  const join=()=>{ const o=map.props[any(map.props.length)]; if(!o||!KINDS[o.kind].cover||o.kind===CAR) return; const p={kind:JOIN[any(JOIN.length)],yaw:o.yaw+(any(3)?Math.PI/2:0)},a=KINDS[o.kind].size,b=KINDS[p.kind].size,e=any(2)?1:-1,f=any(2)?1:-1,ux=[Math.cos(o.yaw),-Math.sin(o.yaw)],uz=[Math.sin(o.yaw),Math.cos(o.yaw)],square=p.yaw!==o.yaw,g=.02,x=square?e*(a[0]/2+g+b[2]/2):e*(a[0]/2+g+b[0]/2),z=square?f*(b[0]/2-a[2]/2):0;
-    p.at=[o.at[0]+ux[0]*x+uz[0]*z,o.at[1]+ux[1]*x+uz[1]*z]; if(!many(p)) add(p,o); };
   const covered=()=>map.props.filter(p=>p.kind!==TARGET).length;
-  const many=p=>map.props.filter(q=>q.kind===p.kind).length>=Math.max(2,wanted/4);
-  if(!coverFirst) addTargets(Math.min(1,targets));
+  const many=k=>map.props.filter(q=>q.kind===k).length>=Math.max(1,wanted/5);
+  const addTargets=n=>{for(let k=0;k<n;k++) settle(()=>({kind:TARGET,at:pick(),yaw:rnd()*6.28}));};
   if(covers){
-    // A car first, while there is still room for one; then walls and heavy pieces, then slim ones in the gaps.
-    if(A>=(auto?20:13)&&wanted>2) for(let t=0;t<400;t++){ const e=any(boundary.length),p=boundary[e],q=boundary[(e+1)%boundary.length]; // parked along one of the sides
+    // A car first, while there is still room for one; then something between the two starts; then the rest, spread out.
+    if(car&&A>=(auto?24:13)&&wanted>2) for(let t=0;t<400;t++){ const e=any(boundary.length),p=boundary[e],q=boundary[(e+1)%boundary.length]; // parked along one of the sides
       if(add({kind:CAR,at:pick(),yaw:Math.atan2(q[0]-p[0],q[1]-p[1])+(rnd()-.5)*.2})){ if(auto) wanted-=2; break; } } // it fills the floor of three
-    const before=map.props.length,first=any(4),set=[BIGS,SLIM];
-    for(const list of set) for(let k=0;k<4&&map.props.length===before;k++) add({kind:list[(first+k)%4],at:mid,yaw:across});
-    for(let t=0;t<260&&covered()<wanted;t++){ const list=t<110?BIGS:COVER,p={kind:list[any(list.length)],at:pick(),yaw:face()};
-      if(p.kind===CAR||many(p)) continue;
-      if(add(p)&&covered()<wanted&&!add({...p,at:[2*mid[0]-p.at[0],2*mid[1]-p.at[1]],yaw:p.yaw+Math.PI})&&bases===undefined&&t<60) walk.lift(map.props.pop()); }
-    // Slim pieces fill what is left; gaps stay wide enough to walk through.
-    const wide=space; if(!auto) space=Math.min(space,.5); for(let t=0;t<500&&covered()<wanted;t++){ const p={kind:t%3?SLIM[any(4)]:COVER[any(COVER.length)],at:pick(),yaw:face()}; if(t%4===1) join(); else if(p.kind!==CAR&&!many(p)) add(p); } space=wide;
+    const before=map.props.length,first=any(4);
+    for(const list of [BIGS,SLIM]) for(let k=0;k<4&&map.props.length===before;k++) add({kind:list[(first+k)%4],at:mid,yaw:across});
+    for(let miss=0;covered()<wanted&&miss<5;) if(!settle(t=>{ const list=miss<2?(t%3?COVER:BIGS):SLIM,k=list[any(list.length)]; return k===CAR||many(k)&&miss<3?null:{kind:k,at:pick(),yaw:face()}; })) miss++;
   }
-  addTargets(coverFirst?targets:targets-Math.min(1,targets));
+  addTargets(targets);
   if(covers&&!map.props.some(p=>KINDS[p.kind].cover)) for(let t=0;t<150;t++) if(add({kind:SLIM[t%4],at:pick(),yaw:across+(any(2)?Math.PI/2:0)})) break;
   for(const p of map.props) delete p.cells;
   return {map};
@@ -199,7 +195,7 @@ export class BarrierRule {
   tick(phone,body,dt){ this.inside=body<=0?this.inside+dt:0; return this.inside>=.15?"out":Math.min(phone,body)<WARN?"near":"clear"; }
 }
 
-export const BASE_R=.9, TOUCH=.7;
+export const BASE_R=1.1, TOUCH=.7;
 /** Up to n free places on the floor, as far as possible from each other and from the given ones. */
 export function spread(map,n,from=[],room=.45,rnd=Math.random){
   const pts=[],xs=map.boundary.map(p=>p[0]),zs=map.boundary.map(p=>p[1]);

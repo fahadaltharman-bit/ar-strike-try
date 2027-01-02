@@ -25,6 +25,7 @@ details p{margin-top:6px}
 #toast.on{opacity:1}
 #alert{position:fixed;inset:0;left:0;transform:none;border-radius:0;display:none;background:none;pointer-events:none;z-index:4;align-items:center;justify-content:center;font-weight:700;font-size:20px;border:10px solid transparent}
 #alert.near{display:flex;border-color:var(--go);align-items:flex-end;padding-bottom:120px}
+#alert.edge{display:flex;border:5px solid var(--go);align-items:flex-start;padding-top:calc(116px + var(--t));font-size:15px}#alert.edge span{padding:6px 14px}
 #alert.dead{display:flex;border-color:var(--bad);background:#5a0f0655}
 #alert span{background:#14171ae6;border-radius:8px;padding:10px 18px;max-width:420px}#alert span:empty{display:none}
 .top{display:flex;justify-content:space-between;align-items:flex-start}

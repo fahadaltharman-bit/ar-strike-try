@@ -82,7 +82,7 @@ export class World {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(1024, 1024);
     this.sun.shadow.bias = -.0006; this.sun.shadow.normalBias = .01; this.sun.shadow.radius = 4;
-    if (!camera.parent) scene.add(camera);
+    this.renderer = renderer; if (!camera.parent) scene.add(camera);
     // Everything held in the hand. It turns with the picture when the phone lies on its side.
     this.hand = new THREE.Group(); this.side = 0; camera.add(this.hand);
 
@@ -223,6 +223,17 @@ export class World {
     const o = this.eye(), d = this.camera.getWorldDirection(V(0, 0, 0));
     if (d.y > -.12) return null;
     const t = -o.y / d.y; return t > 8 ? null : [o.x + d.x * t, o.z + d.z * t];
+  }
+
+  /** Floor filmed so far, as green tiles. */
+  paint(cells) {
+    if (!this.tiles) { if (!cells.length) return; this.tiles = new THREE.InstancedMesh(new THREE.PlaneGeometry(.185, .185).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({color: 0x59d16b, transparent: true, opacity: .34, depthWrite: false, toneMapped: false}), 3600); this.tiles.frustumCulled = false; this.root.add(this.tiles); }
+    const m = new THREE.Matrix4(), n = Math.min(3600, cells.length); for (let i = 0; i < n; i++) this.tiles.setMatrixAt(i, m.makeTranslation(cells[i][0], .004, cells[i][1])); this.tiles.count = n; this.tiles.visible = n > 0; this.tiles.instanceMatrix.needsUpdate = true;
+  }
+  /** Prepares every effect ahead of time, so the first shot does not make the picture stop. */
+  warm() {
+    const l = [this.flash, ...this.sparks, ...this.tracers, ...this.cases, ...this.puffs], was = l.map(o => o.visible), h = this.holes[0], p = h.parent; l.forEach(o => o.visible = true); if (!p) this.root.add(h);
+    this.renderer.compile(this.scene, this.camera); l.forEach((o, i) => o.visible = was[i]); if (!p) h.removeFromParent();
   }
 
   drawMarks(points, cursor, closed, refs) {

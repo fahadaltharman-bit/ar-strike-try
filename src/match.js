@@ -36,12 +36,18 @@ export class Match {
     this.s = {mode, phase:"gather", time:0, round:0, rounds:[0, 0], score:[0, 0], winner:null, zones:[], flags:[], crate:null, players:people.map((p, i) => ({
       id:p.id, name:p.name, bot:!!p.bot, team:M.teams ? p.team : i, home:M.teams ? map.bases[p.team] : spots[i % spots.length], at:p.bot ? (M.teams ? map.bases[p.team] : spots[i % spots.length]) : [999, 999], y:1.35, yaw:0,
       hp:100, alive:true, wait:0, shield:0, kills:0, deaths:0, step:0, carry:-1, ready:true}))};
-    this.setMap(map); this.nextRound();
+    this.setMap(map); if (M.teams) this.partBots(); this.nextRound();
   }
   setMap(map) { this.map = map; this.barrels = map.props.map(p => p.kind === TARGET ? {hp:100, back:0} : null); this.nav = null; }
+  /** Drones of one team wait side by side, not inside each other or over a person's start. */
+  partBots() {
+    for (const t of [0, 1]) { const base = this.map.bases[t], team = this.s.players.filter(p => p.team === t), used = team.some(p => !p.bot) ? [base] : [];
+      for (const p of team) { if (!p.bot) continue; let best = null, d = 2.4; if (used.length) for (let x = -2.2; x <= 2.2; x += .2) for (let z = -2.2; z <= 2.2; z += .2) { const q = [base[0] + x, base[1] + z], l = Math.hypot(x, z); if (l < d && used.every(u => dist(u, q) >= .85) && free(this.map, q, .35)) { d = l; best = q; } }
+        p.home = p.at = best || base; used.push(p.home); } }
+  }
   get(id) { return this.s.players.find(p => p.id === id); }
   has(p) { return p.alive && p.ready; }
-  atHome(p) { return dist(p.at, p.home) <= BASE_R; }
+  atHome(p, r = BASE_R) { return dist(p.at, p.home) <= r; }
 
   nextRound() {
     const s = this.s; s.round++; s.score = [0, 0]; s.phase = "gather"; s.time = 0; s.winner = null;
@@ -51,7 +57,7 @@ export class Match {
     if (s.mode === "crate") { s.crate = null; this.drop = 3; }
   }
   /** Everyone stands at their own start before anything begins. */
-  waiting() { return this.s.players.filter(p => !p.bot && (!this.atHome(p) || !p.ready)); }
+  waiting(r) { return this.s.players.filter(p => !p.bot && (!this.atHome(p, r) || !p.ready)); }
 
   pose(id, at, y, yaw, ready = true) { const p = this.get(id); if (!p || p.bot || !fin(at) || !fin([y, yaw])) return; p.at = at; p.y = Math.min(2.2, Math.max(.3, y)); p.yaw = yaw; p.ready = ready; }
   leave(id) { const p = this.get(id); if (!p) return; this.dropFlag(p); this.s.players.splice(this.s.players.indexOf(p), 1); this.on({k:"left", a:id, name:p.name}); }
@@ -87,7 +93,7 @@ export class Match {
     const s = this.s; if (s.phase === "over") return; this.clock += dt;
     if (s.phase === "gather") { if (s.players.length && !this.waiting().length) { s.phase = "countdown"; s.time = COUNTDOWN; this.on({k:"ready"}); } return this.bots(dt); }
     s.time = Math.max(0, s.time - dt);
-    if (s.phase === "countdown") { if (this.waiting().length) { s.phase = "gather"; return this.on({k:"unready"}); } this.bots(dt); if (!s.time) { s.phase = "play"; s.time = this.M.time; for (const p of s.players) { p.shield = SHIELD; if (p.bot && !this.atHome(p)) p.at = p.home; } this.on({k:"go"}); } return; }
+    if (s.phase === "countdown") { if (this.waiting(BASE_R + .7).length) { s.phase = "gather"; return this.on({k:"unready"}); } this.bots(dt); if (!s.time) { s.phase = "play"; s.time = this.M.time; for (const p of s.players) { p.shield = SHIELD; if (p.bot && !this.atHome(p)) p.at = p.home; } this.on({k:"go"}); } return; }
     if (s.phase === "break") { if (!s.time) { this.nextRound(); this.on({k:"round"}); } return this.bots(dt); }
     for (const b of this.barrels) if (b && b.back > 0) b.back -= dt;
     for (const p of s.players) {
@@ -149,7 +155,7 @@ export class Match {
   }
   goal(p, foe) {
     const s = this.s, own = s.flags[p.team], other = s.flags[1 - p.team];
-    if (s.mode === "ctf") return p.carry >= 0 ? p.home : own.by !== null || !own.home ? own.at : this.ai.get(p.id).role ? other.at : foe ? foe.at : other.at;
+    if (s.mode === "ctf") return p.carry >= 0 ? this.map.bases[p.team] : own.by !== null || !own.home ? own.at : this.ai.get(p.id).role ? other.at : foe ? foe.at : other.at;
     if (s.mode === "dom") { const z = s.zones.filter(z => z.team !== p.team); return (z.length ? z : s.zones).slice().sort((a, b) => dist(a.at, p.at) - dist(b.at, p.at))[0]?.at; }
     if (s.mode === "crate" && s.crate) return s.crate.at; return foe?.at;
   }

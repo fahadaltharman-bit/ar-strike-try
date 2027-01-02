@@ -1,9 +1,10 @@
 import * as THREE from "three";
-import {MOST, WEAPONS, KINDS, TARGET, XP, xpFor, levelFor, Gun, generate, coverSize, propDistance, rayProp, contains, edgeDistance, area, dist, clearView, spread, BarrierRule, SAME, into, back, turnBy, match2, moveMap} from "./core.js";
+import {BASE_R, MOST, WEAPONS, KINDS, TARGET, XP, xpFor, levelFor, Gun, generate, coverSize, propDistance, rayProp, contains, edgeDistance, area, dist, clearView, spread, BarrierRule, SAME, into, back, turnBy, match2, moveMap} from "./core.js";
 import {MODES, LADDER, Match, modeOf, enemies, rayPlayer, shareTeams, MAX} from "./match.js";
 import {World, loadAssets, colorOf} from "./world.js";
 import {Room} from "./room.js";
 import {Host, Guest, cleanCode} from "./net.js";
+import {Scan, extent} from "./scan.js";
 import * as saved from "./places.js";
 import * as sound from "./sound.js";
 
@@ -24,10 +25,10 @@ let soloBots = +store.bots.v || 2;
 // The floor everyone shares, and how this phone sees it.
 let place = null, map = null, lmap = null, T = SAME, aligned = false, corners = [], photos = [], marks = [];
 let rule, guns, current = 0, outside = false, near = "clear", stats, next = "play";
-const hold = {fire: false, aim: false}, host = () => role !== "guest", mine = () => S?.players.find(p => p.id === me);
+const hold = {fire: false, tap: 0, aim: false}, host = () => role !== "guest", mine = () => S?.players.find(p => p.id === me);
 
 function go(s) {
-  state = s; document.body.className = "s-" + s + (world ? " live" : ""); hold.fire = hold.aim = false; $("aim").classList.remove("on");
+  state = s; document.body.className = "s-" + s + (world ? " live" : ""); hold.fire = hold.aim = false; hold.tap = 0; $("aim").classList.remove("on");
   if (world) { world.reticle.visible = world.grid.visible = false; world.marks.visible = s === "mark" || s === "lobby"; }
   setAlert(""); clearToast(); if (s === "lobby") lobby();
 }
@@ -48,39 +49,70 @@ const eyeHeight = () => (posture === "sit" ? .95 : EYE) * eyeCal;
 /** The tracker keeps changing its mind about the floor, so follow it gently all the time. */
 function followFloor(dt) {
   if (room.floor === null || step === "scan") return;
-  room.playing = state === "play"; const before = world.k, goal = room.scale(eyeHeight(), world.k), most = world.k * .12 * dt, dk = goal - world.k;
+  room.playing = state === "play"; if (held()) return keepFloor(dt); fixing = false; offFor = 0; const before = world.k, goal = room.scale(eyeHeight(), world.k), most = world.k * .12 * dt, dk = goal - world.k;
   if (Math.abs(dk) > world.k * .015 && dt > 0) world.rescale(world.k + Math.sign(dk) * Math.min(Math.abs(dk), most));
   if ((drift *= world.k / before) > 1.15 || drift < .87) { room.cells.clear(); drift = 1; } // furniture was measured at the old size
-  const d = room.floor + lift * world.k - world.root.position.y; if (Math.abs(d) > .012) world.nudge(d * Math.min(1, dt * (state === "play" ? 1.2 : 4)));
+  const d = room.floor + lift * world.k - world.root.position.y; if (Math.abs(d) > .012) world.nudge(d * Math.min(1, dt * 4));
 }
 /** Real furniture in floor metres: [x, z, height]. */
 const furniture = () => room.furniture.map(([x, z, h]) => [(x - world.root.position.x) / world.k, (z - world.root.position.z) / world.k, h / world.k]);
-let goalStep = "corners";
-/** what: "corners" draws a new floor, "ref0" finds a known one again. */
+let goalStep = "sweep", sweep = null, sweepIn = 0, sweepFor = 0, still = 0, widest = 0, found = null, turned = new Set(), pins = [];
+/** Fresh points from the tracker: [x, y, z, confidence, id]. */
+function learn(points, cam, dir) { room.add(points, cam); if (state === "mark" && sweep && (step === "scan" || step === "sweep")) { sweep.add(points, cam, dir); turned.add((Math.round(Math.atan2(dir[0], dir[2]) / (Math.PI / 6)) + 12) % 12); } }
+/** Reads the floor filmed so far and paints it. Ends by itself once filming further adds nothing. */
+function sweeping(dt) {
+  if (tracking !== "ok") return; sweepFor += dt; still += dt; if ((sweepIn -= dt) > 0) return; sweepIn = .5;
+  const r = sweep.read(room.floor, world.k), ox = world.root.position.x / world.k, oz = world.root.position.z / world.k, local = p => [p[0] - ox, p[1] - oz];
+  found = {area: r.area, poly: r.poly?.map(local)}; world.paint(r.cells.map(local)); if (r.area > widest * 1.05 + .3) { widest = r.area; still = 0; }
+  if (found.poly && r.area >= 6 && sweepFor > 7 && (still > (turned.size >= 9 ? 4 : 9) || sweepFor > 40)) return swept(); refreshMark();
+}
+function swept() { if (!found?.poly) return; corners = found.poly; step = "area"; sound.play("go"); refreshMark(); world.drawMarks(corners, null, true); }
+const held = () => step === "area" || step.startsWith("pin") || aligned && !!place && state !== "mark";
+let offFor = 0, fixing = false;
+/** Once the floor is laid out, nothing on it moves. Only if the tracker has clearly lost the size or the floor for a while is it put right, in one go. */
+function keepFloor(dt) {
+  if (state === "mark") return; const dk = room.scale(eyeHeight(), world.k) - world.k, d = room.floor + lift * world.k - world.root.position.y;
+  const wrong = Math.abs(dk) > world.k * .18 || Math.abs(d) > world.k * .13; offFor = wrong && tracking === "ok" ? offFor + dt : 0; if (offFor > 5) fixing = true; if (!fixing) return;
+  if (Math.abs(dk) > world.k * .02) world.rescale(world.k + Math.sign(dk) * Math.min(Math.abs(dk), world.k * .6 * dt)); world.nudge(d * Math.min(1, dt * 6));
+  if (Math.abs(dk) <= world.k * .02 && Math.abs(d) < .015) { fixing = false; offFor = 0; room.cells.clear(); }
+}
+/** what: "sweep" films a new floor, "corners" draws one by hand, "ref0" finds a known one again. */
 function startMark(what) {
-  goalStep = what; corners = []; photos = []; marks = [];
-  if (what === "corners") { world.clearMap(); world.showGun(-1); eyeCal = 1; }
+  goalStep = what; corners = []; photos = []; marks = []; pins = []; world.paint([]);
+  sweep = what === "sweep" ? new Scan() : null; sweepIn = sweepFor = still = widest = 0; found = null; turned.clear();
+  if (what === "sweep" || what === "corners") { aligned = false; world.clearMap(); world.showGun(-1); eyeCal = 1; }
   // Once the floor is known in this visit it stays known; only the first time needs a scan.
   if (room.floor === null || step === "scan") { world.setFloor(0, 1); step = "scan"; scanFor = 0; lift = 0; drift = 1; room.recent = []; room.eyes = []; room.steady = 0; } else step = what;
   go("mark"); refreshMark();
 }
 function scanned() {
-  world.setFloor(room.floor, Math.min(2.6, Math.max(.45, room.eye / eyeHeight()))); step = goalStep; sound.play("go"); refreshMark(); toast("لقينا الأرض. الشبكة لازم تكون لاصقة فيها", 3);
+  world.setFloor(room.floor, Math.min(2.6, Math.max(.45, room.eye / eyeHeight()))); step = goalStep; sound.play("go"); refreshMark(); if (step !== "sweep") toast("لقينا الأرض. الشبكة لازم تكون لاصقة فيها", 3);
 }
-const refPoints = () => saved.refs(place.corners).map(i => place.corners[i]);
+const refPoints = () => place.refs || saved.refs(place.corners).map(i => place.corners[i]);
 function refreshMark() {
+  if (step === "sweep" || step === "area" || step.startsWith("pin") || step === "scan" && sweep) return sweepMark();
   const n = corners.length, floor = step === "scan", ref = step.startsWith("ref"), check = step === "check";
   $("undo").textContent = floor ? "تخطّ" : check ? "أعد الضبط" : ref ? "رجوع" : "تراجع"; $("corner").hidden = floor; $("done").hidden = floor || ref || check; $("undo").hidden = floor && scanFor < 12;
   $("corner").textContent = check ? "مضبوطة" : ref ? "هذي النقطة" : "حط زاوية"; $("undo").disabled = floor ? tracking === "wait" : ref || check ? false : !n; $("done").disabled = n < 3;
   $("corner").disabled = tracking === "wait"; $("guide").hidden = !ref; if (ref) drawPlan(step === "ref0" ? 0 : 1);
   $("markText").textContent = tracking === "wait" ? "وقف، وامسك الجوال عند صدرك، ووجّهه للأرض، وحرّكه بشويش يمين ويسار."
     : floor ? scanFor < 8 ? "نبحث عن الأرض… وجّه الجوال للأرض وامش خطوتين يمين ويسار بشويش." : "ما لقيناها للحين. ابعد عن الكرسي، ووجّه الجوال على أرض فيها نقشة أو سجادة."
-    : step === "ref0" ? "وجّه الدائرة على النقطة 1 من الساحة (أول زاوية انرسمت)، واضغط «هذي النقطة»."
+    : step === "ref0" ? "وجّه الدائرة على النقطة 1، واضغط «هذي النقطة»."
     : step === "ref1" ? "الحين امش للنقطة 2، ووجّه الدائرة عليها، واضغط «هذي النقطة»."
     : check ? "الخط الأصفر لازم يمشي على حدود الساحة الحقيقية. إذا مضبوط اضغط «مضبوطة»."
     : n === 0 ? "وجّه الدائرة على زاوية من المساحة الفاضية، واضغط «حط زاوية». اختر علامة واضحة عشان تلقاها مرة ثانية."
     : n < 3 ? `امش للزاوية اللي بعدها (${n} من 3 على الأقل). خلّ الخط بعيد عن الجدار والأثاث.`
     : `${area(corners).toFixed(1)} متر مربع. حط زوايا زيادة، أو اضغط «ابنِ الساحة».`;
+}
+function sweepMark() {
+  const s = step === "scan", w = step === "sweep", a = step === "area", size = found?.poly ? extent(found.poly) : null, m = v => v.toFixed(1); $("guide").hidden = true;
+  $("corner").hidden = s; $("corner").textContent = w ? "خلّصت المسح" : a ? "ابنِ الساحة" : "هذي العلامة"; $("corner").disabled = tracking === "wait" || w && !(found?.poly && found.area >= 3);
+  $("done").hidden = !a; $("done").disabled = false; $("done").textContent = "ابنِ واحفظ المكان"; $("undo").hidden = s && scanFor < 12; $("undo").disabled = tracking === "wait"; $("undo").textContent = s || w ? "ارسم الزوايا بيدك" : a ? "كمّل المسح" : "رجوع";
+  $("markText").textContent = tracking === "wait" ? "وقف، وامسك الجوال عند صدرك، ووجّهه للأرض، وحرّكه بشويش يمين ويسار."
+    : s ? "صوّر الأرض قدامك وامش خطوتين بشويش. نتعرف على المكان…"
+    : w ? `صوّر المكان كله: امش بشويش ولف حولك والجوال مايل للأرض. الأخضر انحسب${found?.area ? `: ${found.area.toFixed(0)} متر مربع` : ""}.`
+    : a ? `مكانك ${m(size[0])} × ${m(size[1])} متر. اللعب داخل الخط الأصفر، وتأكد إنه ما يدخل في جدار أو أثاث.`
+    : step === "pin0" ? "عشان نلقى المكان مرة ثانية: وجّه الدائرة على علامة ثابتة في الأرض، مثل زاوية جدار أو عمود." : "والحين وجّهها على علامة ثانية بعيدة عن الأولى.";
 }
 /** A small plan of the floor with the two numbered spots. */
 function drawPlan(now) {
@@ -92,8 +124,12 @@ let snap = null; // asks the next drawn frame for a small picture
 /** Called right after a frame is drawn, while its picture is still readable. */
 function drawn(canvas) { if (!snap) return; const f = snap; snap = null; try { const c = el("canvas"), k = Math.min(canvas.width, canvas.height) * .8; c.width = c.height = 200; const g = c.getContext("2d"); g.translate(100, 100); g.rotate(-side * Math.PI / 2); g.drawImage(canvas, (canvas.width - k) / 2, (canvas.height - k) / 2, k, k, -100, -100, 200, 200); f(c.toDataURL("image/jpeg", .6)); } catch { /* only a picture */ } }
 function addCorner() {
-  if (step === "check") return placeReady();
+  if (step === "check") return placeReady(); if (step === "sweep") return swept(); if (step === "area") return finishArea();
   const p = world.floorPoint(); if (!p) return toast("وجّه الجوال للأرض أكثر");
+  if (step.startsWith("pin")) {
+    if (pins[0] && dist(pins[0], p) < 1.5) return toast("اختر علامة أبعد، متر ونص على الأقل"); const i = pins.length; pins.push(p); sound.play("mark");
+    snap = url => { photos[i] = url; if (i) finishArea(); }; if (!i) { step = "pin1"; refreshMark(); } return;
+  }
   if (step.startsWith("ref")) {
     const g = world.root.localToWorld(new THREE.Vector3(p[0], 0, p[1])); marks.push(g); sound.play("mark"); if (step === "ref0") { step = "ref1"; return refreshMark(); }
     return lineUp();
@@ -110,14 +146,26 @@ function lineUp() {
   T = match2(a, b, local(marks[0]), local(marks[1])); step = "check"; sound.play("go"); refreshMark(); world.drawMarks(place.corners.map(p => into(T, p)), null, true, refPoints().map(p => into(T, p)));
 }
 function undo() {
+  if (sweep) {
+    if (step === "area") { step = "sweep"; still = 0; sweepFor = 0; return refreshMark(); } if (step.startsWith("pin")) { pins = []; photos = []; step = "area"; return refreshMark(); }
+    sweep = null; goalStep = "corners"; world.paint([]); world.drawMarks([]); if (step !== "scan") { step = "corners"; return refreshMark(); }
+  }
   if (step === "scan") { step = goalStep; world.setFloor(0, EYE / eyeHeight()); } else if (step === "check") { marks = []; step = "ref0"; world.drawMarks([]); }
   else if (step.startsWith("ref")) { if (marks.length) { marks = []; step = "ref0"; } else return leaveMark(); } else { corners.pop(); photos.pop(); }
   refreshMark();
 }
 function leaveMark() { if (S && next === "play") return go("play"); if (role === "solo") quit(); else go("lobby"); }
+const problemOf = r => r.problem === "small" ? `المساحة صغيرة: أطول مسافة ${r.longest.toFixed(1)} متر، ونحتاج مترين` : r.problem === "shape" ? "الخطوط متقاطعة. تراجع وامش على الزوايا بالترتيب" : "المساحة مقطوعة من النص. وسّعها";
+/** Floor found by filming. With two marks it can be found again another day. */
+function finishArea() {
+  const r = generate(corners, 1, Math.random, {covers: false}); if (r.problem) { step = "sweep"; still = 0; refreshMark(); return toast(problemOf(r), 3.5); }
+  T = SAME; world.paint([]); sweep = null; place = {id: String(Date.now()), name: `مكان ${area(corners).toFixed(0)} متر`, corners, scanned: true};
+  if (pins.length === 2) { place.refs = pins; if (photos[0] && photos[1]) place.photos = photos.slice(0, 2); if (saved.keep(place)) toast("انحفظ المكان", 2.5); } placeReady(true);
+}
 /** New floor drawn on this phone. */
 function finishCorners() {
-  const r = generate(corners, 1, Math.random, {covers: false}); if (r.problem) return toast(r.problem === "small" ? `المساحة صغيرة: أطول مسافة ${r.longest.toFixed(1)} متر، ونحتاج مترين` : r.problem === "shape" ? "الخطوط متقاطعة. تراجع وامش على الزوايا بالترتيب" : "المساحة مقطوعة من النص. وسّعها", 3.5);
+  if (step === "area") { step = "pin0"; pins = []; photos = []; return refreshMark(); }
+  const r = generate(corners, 1, Math.random, {covers: false}); if (r.problem) return toast(problemOf(r), 3.5);
   T = SAME; const two = saved.refs(corners); place = {id: String(Date.now()), name: `ساحة ${area(corners).toFixed(0)} متر`, corners, photos: two.map(i => photos[i]).every(Boolean) ? two.map(i => photos[i]) : undefined};
   const old = saved.places().length; if (saved.keep(place)) toast(old ? "انحفظ المكان" : "انحفظ المكان. المرة الجاية ما تحتاج ترسمه", 3); placeReady(true);
 }
@@ -137,7 +185,7 @@ function newMap(extra = {}) {
   map = r.map; map.level = r.level; if (cfg.count && r.total < r.wanted && cfg.cover !== "off") setTimeout(() => toast(`المكان ياخذ ${r.total} بس، عشان يبقى طريق تمشي فيه`, 3.5), 60); coverSize(r.level); lmap = moveMap(T, map);
   if (full || (place.blocked || []).length > 6) setTimeout(() => toast("فيه أثاث داخل الساحة. انتبه له، والأفضل تشيله", 4), 50); return true;
 }
-const floorMessage = () => ({k: "floor", corners: place.corners});
+const floorMessage = () => ({k: "floor", corners: place.corners, refs: place.refs});
 
 function showPlaces() {
   const box = $("placeList"); box.innerHTML = "";
@@ -146,7 +194,7 @@ function showPlaces() {
   for (const p of saved.places()) { if (place && aligned && p.id === place.id) continue;
     const x = el("button", "tool", "حذف"), e = el("button", "tool", "سمِّ"); x.onclick = () => { saved.forget(p.id); showPlaces(); }; e.onclick = () => { const n = clean(prompt("اسم المكان", p.name)); if (n) { saved.rename(p.id, n); showPlaces(); } };
     row(p.name, `${area(p.corners).toFixed(0)} متر مربع، ${saved.ago(p.at)}. توجّه على نقطتين بس`, () => { place = p; aligned = false; withCamera(() => startMark("ref0")); }, [e, x]); }
-  if (!box.children.length) return withCamera(() => startMark("corners")); go("places");
+  if (!box.children.length) return withCamera(() => startMark("sweep")); go("places");
 }
 
 // ---- rooms ----
@@ -185,7 +233,7 @@ function fromHost(d) {
   if (d.k === "you") me = d.id;
   if (d.k === "full") { net.dead = true; role = "solo"; net.close(); net = null; fail("الغرفة ممتلية", `أكثر شي ${MAX} لاعبين.`); }
   if (d.k === "lobby") { const old = people; people = d.people; Object.assign(cfg, d.cfg); showCover(); cfg.placed = d.placed; cfg.playing = d.playing; if (S && S.phase !== "over" && !d.playing) { S = null; world?.clearMap(); world?.showGun(-1); go("lobby"); toast("صاحب الغرفة أنهى المباراة", 3); } if (old.length) for (const p of people) if (p.id !== me && !old.some(o => o.id === p.id)) notice(`${p.name} دخل الغرفة`); if (state === "lobby") lobby(); }
-  if (d.k === "floor") { const same = place && JSON.stringify(place.corners) === JSON.stringify(d.corners); if (!same) { place = {corners: d.corners}; aligned = false; } else if (aligned) net.send({k: "ready", v: true}); if (state === "lobby") lobby(); }
+  if (d.k === "floor") { const same = place && JSON.stringify(place.corners) === JSON.stringify(d.corners); if (!same) { place = {corners: d.corners, refs: d.refs}; aligned = false; } else if (aligned) net.send({k: "ready", v: true}); if (state === "lobby") lobby(); }
   if (d.k === "start") { S = d.s; map = d.map; coverSize(map.level); if (aligned) enterMatch(); }
   if (d.k === "map") { map = d.map; coverSize(map.level); if (aligned && S) { lmap = moveMap(T, map); world.build(lmap); arena(); rule = new BarrierRule(); } }
   if (d.k === "snap" && S) { for (const p of d.s.players) { const o = S.players.find(x => x.id === p.id); p.from = o ? o.show || o.at : p.at; p.gap = 0; if (o) p.show = o.show; } S = d.s; }
@@ -243,12 +291,13 @@ function startMatch() {
   const list = shareTeams(people.map(p => ({...p})), cfg.random), n = [0, 1].map(t => list.filter(p => p.team === t).length);
   // Alone, every drone is an opponent. In a room they even out the teams.
   for (let i = 0; i < cfg.bots && list.length < MAX; i++) { const t = role === "solo" ? other(list[0].team) : n[0] <= n[1] ? 0 : 1; n[t]++; list.push({id: "d" + i, name: `درون ${i + 1}`, bot: true, team: t}); }
+  if (role === "solo") { const at = back(T, body()), t = M0.teams ? list[0].team : 0; if (dist(at, map.bases[1 - t]) < dist(at, map.bases[t])) map = {...map, bases: [...map.bases].reverse()}; } // start at the nearer end
   M = new Match(map, cfg.mode, list, e => { if (M && /^(over|end|round)$/.test(e.k)) net?.send({k: "snap", s: brief(M.s)}); net?.send({k: "ev", e}); onEvent(e); }); S = M.s; session++;
   net?.send({k: "start", s: S, map}); enterMatch(); if (role === "host") sendLobby();
 }
 function enterMatch() {
   next = "play"; lmap = moveMap(T, map); rule = new BarrierRule(); guns = WEAPONS.map(w => new Gun(w)); stats = {shots: 0, hits: 0, xp: 0}; outside = false; $("feed").innerHTML = "";
-  world.build(lmap); arena(); go("play"); const p = mine(); pickGun(S.mode === "gun" ? LADDER[0] : unlocked(current) ? current : 0);
+  world.build(lmap); arena(); go("play"); outFor = 0; const p = mine(); pickGun(S.mode === "gun" ? LADDER[0] : unlocked(current) ? current : 0); world.warm();
   toast(modeOf(S.mode).teams ? `أنت مع ${TEAMS[p.team]}. روح لمنطقة بدايتك` : "روح لمنطقة بدايتك", 3.5);
 }
 /** Starts, flags and circles for the current mode, as this phone sees them. */
@@ -343,7 +392,7 @@ function shoot() {
   const close = lmap.props.filter(p => world.standing(p)).map(p => [rayProp(p, O, D), p]).filter(x => x[0] < reach).sort((a, b) => a[0] - b[0]);
   for (const [, p] of close) { const s = world.strike(p, o, d); if (!s) continue; const t = s.point.distanceTo(o); if (t < reach) { reach = t; hit = p; where = s; } }
   const you = mine(); for (const q of S.players) { if (!q.alive || !q.ready || q.id === me || !enemies(S, you, q)) continue; const t = rayPlayer(seen(q), O, D); if (t < reach) { reach = t; who = q; } }
-  world.fire(w.recoil); sound.play("shot" + current); stats.shots++; if (w.name === "LONGSHOT") sound.play("bolt", .8, .3);
+  world.fire(w.recoil); sound.play("shot" + current); if (S.phase === "play") stats.shots++; if (w.name === "LONGSHOT") sound.play("bolt", .8, .3);
   cam.updateMatrixWorld(); const end = o.clone().addScaledVector(d, reach), flat = v => { const q = back(T, [v.x, v.z]); return [q[0], v.y, q[1]].map(x => +x.toFixed(3)); };
   const from = world.muzzle(); world.shotEffect(from, end, false); if (role !== "solo") act.send({do: "shot", w: current, o: flat(from), e: flat(end)});
   if (who) { world.bodyHit(end, d, who.bot); if (who.bot) sound.play("onMetal", .5); act.send({do: "hit", to: who.id, w: current, part: !who.bot && end.y > who.y + .06 ? "head" : "body"}); return; }
@@ -352,7 +401,7 @@ function shoot() {
   if (hit.kind !== TARGET) return;
   world.hitBarrel(hit, w.damage, d); mark(false, String(w.damage)); act.send({do: "barrel", i: lmap.props.indexOf(hit), n: w.damage});
 }
-let heat = 0;
+let heat = 0, outFor = 0;
 /** Crossed lines on the sight and a number that floats up from it. */
 function mark(dead, text) {
   const h = $("hitmark"); h.className = "hitmark" + (dead ? " dead" : ""); void h.offsetWidth; h.classList.add("on");
@@ -378,7 +427,7 @@ function hud() {
   set("hp", String(Math.ceil(p.hp))); $("hpbar").style.width = p.hp + "%"; $("hpbar").classList.toggle("low", p.hp < 35);
   set("gunName", g.s.name); set("ammo", g.reloading ? "···" : `${g.ammo}/${g.s.mag}`); set("level", `LV ${l}`);
   $("xpbar").style.width = (xp - xpFor(l)) / (xpFor(l + 1) - xpFor(l)) * 100 + "%"; $("cross").style.setProperty("--g", (hold.aim ? 4 : 6 + g.s.hip * 4 + heat * 10) + "px"); $("cross").style.opacity = hold.aim ? .35 : 1;
-  const late = S.players.filter(q => !q.ready || dist(q.at, q.home) > .9), here = !late.includes(p), zone = M0.teams ? `منطقة ${TEAMS[p.team]}` : "منطقة بدايتك";
+  const late = S.players.filter(q => !q.ready || dist(q.at, q.home) > BASE_R), here = !late.includes(p), zone = M0.teams ? `منطقة ${TEAMS[p.team]}` : "منطقة بدايتك";
   set("goal", S.phase === "gather" ? here ? `ننتظر: ${late.map(q => q.name).join("، ")}` : `روح لـ${zone}` : S.phase === "countdown" ? `تبدأ بعد ${Math.ceil(S.time)}` : S.phase === "break" ? `الجولة الجاية بعد ${Math.ceil(S.time)}` : !p.alive ? `ارجع لـ${zone}`
     : S.mode === "ctf" ? p.carry >= 0 ? S.flags[p.team].home ? "وصّل العلم لقاعدتك" : "رجّعوا علمكم أول عشان تنحسب" : S.flags[p.team].home ? `خذ علم ${TEAMS[other(p.team)]}` : "علمكم انسرق! رجّعوه"
     : S.mode === "dom" ? "سيطر على المناطق" : S.mode === "crate" ? S.crate ? S.crate.hold > 0 ? `يفتح ${Math.round(S.crate.hold * 100)}%` : "افتح الصندوق" : "ننتظر الصندوق" : S.mode === "gun" ? `السلاح ${Math.min(p.step + 1, M0.goal)} من ${M0.goal}` : "أقصِ الخصوم");
@@ -421,20 +470,24 @@ function runMatch(dt) {
 function play(dt) {
   const at = body(), eye = world.eye(), phone = [eye.x, eye.z], p = mine(); if (!p) return; heat = Math.max(0, heat - dt * 2.5);
   // Poor tracking must never eliminate anyone.
-  if (tracking === "lost") { trackLost += dt; if (trackLost > .6) setAlert("near", "ضاع التتبع. وقف ووجّه الجوال للأرض بشويش"); world.animateGun(dt, time, false, 0, true); return; }
+  if (tracking === "lost") { trackLost += dt; if (trackLost > 1) setAlert("edge", "ضاع التتبع. وجّه الجوال للأرض بشويش"); return handle(p, dt); }
   if (trackLost) setAlert(""); trackLost = 0;
   if (S.phase === "countdown") { const n = Math.ceil(S.time); if (n !== play.beep && n < 4) sound.play("beep"); play.beep = n; }
   const active = S.phase === "play", covers = lmap.props.filter(q => KINDS[q.kind].cover), gap = q => Math.min(...covers.map(c => propDistance(c, q)), Infinity);
   const was = near; near = rule.tick(gap(phone), gap(at), dt); if (near === "out" && active && p.alive && !play.fell) { play.fell = true; act.send({do: "fell"}); } if (near !== "out") play.fell = false;
   if (near === "near" && was === "clear") { sound.play("near", .6); navigator.vibrate?.(60); }
-  const out = !contains(lmap.boundary, phone) && edgeDistance(lmap.boundary, phone) > .25, home = dist(p.at, p.home) <= .9;
+  outFor = !contains(lmap.boundary, phone) && edgeDistance(lmap.boundary, phone) > .5 ? outFor + dt : 0; const out = outFor > 1, home = dist(p.at, p.home) <= BASE_R;
   if (!p.alive) setAlert("dead", gap(at) <= 0 ? "دخلت الحاجز ومتّ. اطلع منه وارجع لمنطقتك" : `متّ. ارجع لمنطقتك${home ? " وانتظر " + Math.max(1, Math.ceil(p.wait)) : ""}`);
-  else if (out) setAlert("near", "طلعت من المساحة. ارجع وانتبه للي حولك"); else if (near !== "clear") setAlert("near", "قريب من الحاجز! لا تدخله"); else setAlert("");
+  else if (near !== "clear") setAlert("near", "قريب من الحاجز! لا تدخله"); else if (out) setAlert("edge", outFor < 4 ? "برّا الساحة. انتبه للي حولك" : ""); else setAlert("");
   if (out && !outside) sound.play("near", .6); outside = out;
   // Gun game hands out the weapon.
   if (S.mode === "gun") { const w = LADDER[Math.min(p.step, LADDER.length - 1)]; if (w !== current || play.step !== p.step) { if (play.step !== undefined && p.step) { guns[w].refill(); pickGun(w); } else if (w !== current) pickGun(w); play.step = p.step; } }
-  const g = guns[current], can = p.alive && S.phase !== "break", r = g.reloading;
-  if (can && g.tick(hold.fire && S.phase !== "gather", dt)) shoot(); if (!r && g.reloading) reloadSound();
+  handle(p, dt);
+}
+/** The weapon always answers, also before the match begins and while tracking is poor; the match decides what counts. */
+function handle(p, dt) {
+  const g = guns[current], can = p.alive, r = g.reloading;
+  if (can && g.tick(hold.fire || hold.tap > 0, dt)) { hold.tap = 0; shoot(); } hold.tap -= dt; if (!r && g.reloading) reloadSound();
   world.animateGun(dt, time, hold.aim, g.progress, !can); hud(); overlays(p);
 }
 
@@ -455,11 +508,12 @@ function frame(dt) {
   watchSide(dt);
   if (toastFor > 0 && (toastFor -= dt) <= 0) $("toast").classList.remove("on");
   if (state === "mark") {
-    const p = tracking === "ok" && world.floorPoint(), on = step === "corners" || step.startsWith("ref"); world.reticle.visible = world.grid.visible = !!p && on;
+    const p = tracking === "ok" && world.floorPoint(), on = step === "corners" || step.startsWith("ref") || step.startsWith("pin"); world.reticle.visible = world.grid.visible = !!p && on;
     if (p) { world.reticle.position.set(p[0], .006, p[1]); world.grid.material.uniforms.c.value.set(p[0], p[1]); }
-    if (step === "corners") world.drawMarks(corners, p); else if (step === "ref1") { const q = world.root.worldToLocal(marks[0].clone()); world.drawMarks([[q.x, q.z]], p); } else if (step !== "check") world.drawMarks([]);
+    if (step === "corners") world.drawMarks(corners, p); else if (step === "ref1") { const q = world.root.worldToLocal(marks[0].clone()); world.drawMarks([[q.x, q.z]], p); } else if (step.startsWith("pin")) world.drawMarks(pins, p); else if (step !== "check" && step !== "area") world.drawMarks([]);
   }
   if (state === "mark" && step === "scan" && tracking === "ok") { const was = scanFor; scanFor += dt; if (room.steady >= 4) scanned(); else for (const t of [8, 12]) if (was < t && scanFor >= t) refreshMark(); }
+  if (state === "mark" && step === "sweep") sweeping(dt);
   followFloor(dt);
   if ((occludeIn -= dt) < 0) { occludeIn = .5; world.occlude(S && occluders && room.floor !== null ? furniture() : [], Room.CELL / world.k); }
   runMatch(dt); if (state === "play" && S) play(dt);
@@ -504,7 +558,7 @@ function runEngine() {
         tracking = r.trackingStatus === "NORMAL" ? "ok" : r.trackingReason === "INITIALIZING" || tracking === "wait" ? "wait" : "lost";
         if (was !== tracking && state === "mark") refreshMark();
         if (r.lighting) world.light(r.lighting.exposure);
-        if (tracking === "ok" && ++frames % 8 === 0 && r.worldPoints?.length) room.add(r.worldPoints.map(w => [w.position.x, w.position.y, w.position.z, w.confidence]), world.camera.position.toArray());
+        if (tracking === "ok" && ++frames % 8 === 0 && r.worldPoints?.length) learn(r.worldPoints.map(w => [w.position.x, w.position.y, w.position.z, w.confidence, w.id]), world.camera.position.toArray(), world.camera.getWorldDirection(v3).toArray());
         const now = performance.now(); frame(last ? (now - last) / 1000 : .016); last = now;
       },
       onRender() { drawn($("view")); },
@@ -537,7 +591,7 @@ function runSim() {
   };
   let last = performance.now(), auto = true;
   renderer.setAnimationLoop(() => { const n = performance.now(); if (auto) advance((n - last) / 1000); last = n; });
-  window.sim = {sound, get room() { return room; }, step: advance, camera, hold, world, get auto() { return auto; }, set auto(v) { auto = v; }, get s() { return {state, role, me, people, cfg, place, map, lmap, T, aligned, S, M, guns, current, xp, near, corners, tracking, step, eyeCal}; }, set tracking(v) { tracking = v; }, renderer};
+  window.sim = {sound, learn, get room() { return room; }, step: advance, camera, hold, world, get auto() { return auto; }, set auto(v) { auto = v; }, get s() { return {state, role, me, people, cfg, place, map, lmap, T, aligned, S, M, guns, current, xp, near, corners, tracking, step, eyeCal, found}; }, set tracking(v) { tracking = v; }, renderer};
 }
 
 let granted = false, afterStart = null;
@@ -574,17 +628,22 @@ tap("start", async () => { role = "solo"; cfg.mode = modeOf(store.mode.v).id; aw
 tap("host", openRoom); tap("join", () => joinRoom($("code").value)); tap("enter", () => joinRoom(invite)); tap("noInvite", () => { history.replaceState(null, "", location.pathname + (SIM ? "?sim" : "")); setInvite(""); });
 tap("share", async () => { const url = link(), text = `ادخل معي AR STRIKE. الرمز ${net.code}`; if (navigator.share) try { return await navigator.share({title: "AR STRIKE", text, url}); } catch (e) { if (e.name === "AbortError") return; } try { await navigator.clipboard.writeText(url); toast("انتسخ الرابط. أرسله لأصحابك", 2.5); } catch { prompt("انسخ الرابط", url); } });
 tap("place", () => { next = "lobby"; role === "host" ? showPlaces() : withCamera(() => startMark("ref0")); }); tap("begin", startMatch); tap("leave", quit);
-tap("newPlace", () => withCamera(() => { T = SAME; aligned = false; startMark("corners"); })); tap("placesBack", () => role === "solo" ? go("menu") : go("lobby"));
+tap("newPlace", () => withCamera(() => { T = SAME; aligned = false; startMark("sweep"); })); tap("placesBack", () => role === "solo" ? go("menu") : go("lobby"));
 tap("corner", addCorner); tap("undo", undo); tap("done", finishCorners);
-press("fire", () => hold.fire = true, () => hold.fire = false);
+press("fire", () => { hold.fire = true; hold.tap = .3; }, () => hold.fire = false);
 press("aim", () => { hold.aim = !hold.aim; $("aim").classList.toggle("on", hold.aim); });
 press("reload", () => { if (mine()?.alive && guns[current].reload()) reloadSound(); });
 press("swap", () => { if (mine()?.alive) swap(); });
 tap("up", () => { lift += .03; world.nudge(.03 * world.k); }); tap("down", () => { lift -= .03; world.nudge(-.03 * world.k); });
 tap("hide", () => { occluders = !occluders; $("hide").setAttribute("aria-pressed", occluders); $("hide").textContent = occluders ? "شغّال" : "مطفي"; occludeIn = 0; });
 const pause = () => sheet(false);
-tap("pause", pause); tap("resume", () => S ? go("play") : role === "solo" ? map ? startMatch() : go("menu") : go("lobby")); tap("redo", change); tap("other", () => { world.clearMap(); showPlaces(); }); tap("realign", () => { next = "play"; startMark("ref0"); }); tap("quit", () => role === "host" ? change() || sendLobby() : quit());
+tap("pause", pause); tap("resume", () => S ? go("play") : role === "solo" ? map ? startMatch() : go("menu") : go("lobby")); tap("redo", change); tap("other", () => { world.clearMap(); showPlaces(); }); tap("realign", () => {
+  if (role === "guest" || place.refs || !place.scanned) { next = "play"; return startMark("ref0"); }
+  next = "lobby"; S = M = null; map = null; world.clearMap(); world.showGun(-1); startMark("sweep"); sendLobby(); // no marks to aim at, so film it again
+}); tap("quit", () => role === "host" ? change() || sendLobby() : quit());
 tap("again", rematch); tap("change", change); tap("retry", () => location.reload());
+// A lifted finger always stops the gun, even if the button missed it.
+for (const e of ["touchend", "touchcancel"]) document.addEventListener(e, x => { if (!x.touches.length) hold.fire = false; }, true);
 // Calls and other apps can silence the page; the next touch brings the sound back.
 document.addEventListener("pointerdown", () => sound.wake(), true);
 for (const e of ["gesturestart", "contextmenu", "dblclick"]) document.addEventListener(e, x => x.preventDefault());
